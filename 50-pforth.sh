@@ -31,7 +31,11 @@ if [[ "$MODE" == "apply" ]]; then
     # studied and written against exactly that commit). Read-only ABI:
     # YDB.GET YDB.DATA YDB.NEXT YDB.PREV YDB.NODE.NEXT YDB.BUF YDB.BUFLEN -
     # no ydb_set/delete/incr/lock binding anywhere in the extension.
-    lxc exec "$ILS_CT" -- bash -c "cd /opt/meshgraph-ils && ./ils/probes/build_pforth.sh"
+    # Invoked with bash, never ./ - the GitHub connector lands repo files
+    # 100644, so an exec-bit dependency here is a standing land mine (found
+    # live Nov 29 2026: "Permission denied / Command not executable" with
+    # the build never starting).
+    lxc exec "$ILS_CT" -- bash -c "cd /opt/meshgraph-ils && bash ./ils/probes/build_pforth.sh"
 fi
 do_ "pforth binary present" lxc exec "$ILS_CT" -- test -x "$PFORTH_BIN"
 # ILS-words probe: a real read-only round trip against the live (empty)
