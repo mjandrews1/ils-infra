@@ -20,7 +20,16 @@ if [[ "$MODE" == "apply" ]]; then
     systemctl restart tangd.socket
 fi
 do_ "tang port bound to tailscale only" bash -c 'systemctl cat tangd.socket 2>/dev/null | grep -q "$0"' "$TANG_PORT"
-[[ "$MODE" == "apply" ]] && ufw allow in on tailscale0 to any port "$TANG_PORT" proto tcp comment 'tang for container' || true
-do_ "ufw allows tangd only from container" bash -c 'ufw status | grep -q "8060.*ALLOW.*tailscale0"'
+# ufw is NOT preinstalled on desktop's minimized image (hygiene flag from
+# the Nov 24 2026 CGNAT test; found live Nov 29 2026 when the loghost apply
+# aborted at "ufw: command not found"). Install it here so tang stands
+# alone, and the || true is gone: a masked failure here is the silent-failure
+# class the harness exists to catch. `ufw show added` reads the rule whether
+# the firewall is active or not (ufw status prints only "Status: inactive"
+# when disabled - the old check could never pass before an enable).
+[[ "$MODE" == "apply" ]] && apt-get install -y ufw
+do_ "ufw installed" dpkg -s ufw
+[[ "$MODE" == "apply" ]] && ufw allow in on tailscale0 to any port "$TANG_PORT" proto tcp comment 'tang for container'
+do_ "ufw allows tangd only from container" bash -c 'ufw show added | grep -q "tailscale0.*port $0"' "$TANG_PORT"
 do_ "tangd answering" curl -sf "http://$(tailscale ip -4):$TANG_PORT/adv" >/dev/null
 finish

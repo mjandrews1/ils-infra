@@ -72,8 +72,19 @@ if [[ "$MODE" == "apply" ]] && ! file_contains "$S2/ils-http.conf" "listen-http=
 fi
 do_ "service drop-in: plain HTTP listener" file_contains "$S2/ils-http.conf" "listen-http=-3"
 # --- firewall: journal upload from the tailnet only ---
+# Desktop is a minimized image with NO ufw (hygiene flag from the Nov 24
+# 2026 CGNAT test, never closed; found live when this apply aborted at
+# "ufw: command not found"). Install first (storage.sh pattern) but do NOT
+# enable here: enabling desktop's firewall needs the full port review
+# (ssh 22 tailnet, tang 8060) first - that stays a node-hardening item;
+# the listener is tailnet-bound meanwhile, ufw is belt-and-suspenders.
+# `ufw show added` reads the rule whether or not the firewall is active
+# (`ufw status` prints only "Status: inactive" when disabled).
+[[ "$MODE" == "apply" ]] && apt-get install -y ufw
+do_ "ufw installed" dpkg -s ufw
 [[ "$MODE" == "apply" ]] && ufw allow in on tailscale0 to any port "$PORT" proto tcp comment 'journal upload from fleet only'
-do_ "ufw allows journal upload on tailnet" bash -c 'ufw status | grep -q "$0.*ALLOW.*tailscale0"' "$PORT"
+do_ "ufw allows journal upload on tailnet" bash -c 'ufw show added | grep -q "tailscale0.*port $0"' "$PORT"
+log "MANUAL follow-up: desktop ufw enable deferred to node hardening (needs ssh/tang rules first; listener is tailnet-bound meanwhile)"
 # --- start ---
 [[ "$MODE" == "apply" ]] && { systemctl daemon-reload; systemctl enable --now systemd-journal-remote.socket; systemctl restart systemd-journal-remote.socket; }
 do_ "journal-remote socket active" systemctl is-active systemd-journal-remote.socket
