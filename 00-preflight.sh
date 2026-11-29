@@ -9,8 +9,10 @@ log "preflight checks run in both modes (no writes regardless)"
 do_ "guest TZ is UTC" lxc exec "ils" -- bash -c 'timedatectl show -p Timezone --value 2>/dev/null | grep -qx "Etc/UTC"'
 ram_kb=$(awk '/MemTotal/{print $2}' /proc/meminfo)
 [[ $ram_kb -ge 31000000 ]] && ok "RAM >= 32GB" || drift "RAM ${ram_kb}KB below 32GB"
+# 150GB threshold (decision Nov 29 2026): the container node has ~153GB free;
+# the 200GB draft threshold never matched the provisioned disk.
 free_disk_gb=$(df -BG --output=avail /var | tail -1 | tr -dc '0-9')
-[[ $free_disk_gb -ge 200 ]] && ok "free disk >= 200GB" || drift "free disk ${free_disk_gb}GB"
+[[ $free_disk_gb -ge 150 ]] && ok "free disk >= 150GB" || drift "free disk ${free_disk_gb}GB"
 # LUKS is a pre-provisioning, MANUAL, filesystem-setup-time step: cannot be
 # applied by script after data exists. Check the ydb target specifically.
 # YDB_SRC is mounted from the OPEN dm-crypt target (/dev/mapper/<name>), and

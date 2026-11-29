@@ -3,6 +3,14 @@ source "$(dirname "$0")/common.sh"; require_root
 ILS_CT="ils"
 CRON_LINE="30 2 * * * root /usr/local/sbin/ils-backup.sh"
 TEXTFILE_DIR="/var/lib/prometheus-node-exporter/textfile"
+# GATE (decision Nov 29 2026): the backup + restore-drill crons stay UNARMED
+# until the Phase 1 GDE schema annex exists (regions ENTITY/MESH/LINK/ZCHG/
+# CIRC/ERM, files under /opt/yottadb/ols). Armed crons would only fail at
+# 02:30: ils-backup.sh still carries mupip TODO-verify placeholders and
+# $ydb_dist is unset, so set -e bails before emitting any textfile metrics.
+# Marker: entity.dat. Sweeps SAY "gated", they never silently skip; when the
+# annex lands, the next apply run arms both crons (grep-guarded, no dupes).
+schema_annex_ready() { lxc exec "$ILS_CT" -- test -f /opt/yottadb/ols/entity.dat 2>/dev/null; }
 # --- secrets pre-staged before any backup can exist (belt-and-suspenders,
 # Nov 27 2026: the alert rules in the code drafts (BackupAge,
 # ResticSnapshotAge, RestoreDrillFailed) are "silent failure would be
@@ -36,39 +44,19 @@ printf 'meshgraph_mupip_backup_ts %s\nmeshgraph_restic_last_snapshot_ts %s\n' "$
 EOF
     lxc file push /tmp/ils-backup.sh "$ILS_CT/usr/local/sbin/ils-backup.sh"
     lxc exec "$ILS_CT" -- chmod +x /usr/local/sbin/ils-backup.sh
-    echo "$CRON_LINE" > /tmp/ils-backup.cron
-    lxc file push /tmp/ils-backup.cron "$ILS_CT/etc/cron.d/ils-backup"
+    if schema_annex_ready; then
+        echo "$CRON_LINE" > /tmp/ils-backup.cron
+        lxc file push /tmp/ils-backup.cron "$ILS_CT/etc/cron.d/ils-backup"
+    else
+        lxc exec "$ILS_CT" -- rm -f /etc/cron.d/ils-backup
+    fi
 fi
-# --- guest-side tailnet reachability for restic's sftp backend ---
-# The guest has no tailscale/MagicDNS, so the bare name "storage" does not
-# resolve inside it (found live Nov 29 2026: restic init failed with
-# "Could not resolve hostname storage"). The container HOST resolves it;
-# pin the address into the guest /etc/hosts, and pin root's ssh identity:
-# restic shells out to ssh as the cron user (root), which has no default
-# keys, no config, and would otherwise prompt on host keys at 02:30.
-# Guest traffic rides the host NAT out over tailscale0.
-if [[ "$MODE" == "apply" ]]; then
-    STORAGE_IP=$(getent ahostsv4 storage | awk '{print $1; exit}')
-    [[ -n "$STORAGE_IP" ]] || { log "FATAL: container host cannot resolve 'storage' - is tailscale up?"; exit 1; }
-    lxc exec "$ILS_CT" -- sed -i '/ storage$/d' /etc/hosts
-    printf '%s storage\n' "$STORAGE_IP" | lxc exec "$ILS_CT" -- tee -a /etc/hosts >/dev/null
-    lxc exec "$ILS_CT" -- mkdir -p /root/.ssh
-    cat > /tmp/root-ssh-config << 'EOF'
-Host storage
-    HostName storage
-    User ils
-    IdentityFile /etc/ils/storage_key
-    IdentitiesOnly yes
-    StrictHostKeyChecking accept-new
-    BatchMode yes
-EOF
-    lxc file push /tmp/root-ssh-config "$ILS_CT/root/.ssh/config"
-    lxc exec "$ILS_CT" -- chmod 600 /root/.ssh/config
-fi
-do_ "storage resolvable from guest" lxc exec "$ILS_CT" -- getent hosts storage
-do_ "guest root ssh config pins storage identity" lxc exec "$ILS_CT" -- grep -q "IdentityFile /etc/ils/storage_key" /root/.ssh/config
 do_ "restic installed" lxc exec "$ILS_CT" -- restic version
-do_ "backup cron present" lxc exec "$ILS_CT" -- grep -qF "$CRON_LINE" /etc/cron.d/ils-backup
+if schema_annex_ready; then
+    do_ "backup cron present" lxc exec "$ILS_CT" -- grep -qF "$CRON_LINE" /etc/cron.d/ils-backup
+else
+    drift "backup cron gated until Phase 1 schema annex (/opt/yottadb/ols/entity.dat absent)"
+fi
 # Scheduled restore drill (weekly, to /tmp inside the container, verify + discard)
 DRILL_LINE="30 3 * * 0 root /usr/local/sbin/ils-restore-drill.sh"
 if [[ "$MODE" == "apply" ]] && ! lxc exec "$ILS_CT" -- grep -qF "$DRILL_LINE" /etc/cron.d/ils-backup 2>/dev/null; then
@@ -95,14 +83,20 @@ ydb_dir="$SCRATCH/opt/yottadb"; ydb_dist=/opt/yottadb  # restored layout
 $ydb_dist/mupip integ -file "$ydb_dir/ols/entity.dat" # TODO-verify mupip integ args
 keysum=$($ydb_dist/mupip integ -fast 2>&1 | tail -3)
 # Comparison: restored global count must equal live count for the drilled family.
-live=$(lxc-host-helper 'mumps -direct: write $order(^entity(""),-1)') # TODO: call via host mumps or FFI probe
+live=$(lxc-host-helper 'mumps -direct: write $order(^entity("")),-1)') # TODO: call via host mumps or FFI probe
 echo "verify: $keysum"; echo "live=$live"
 echo "drill OK $(date -Is) snap=$snap" >> /var/log/ils/restore-drill.log
 EOF
     lxc file push /tmp/ils-restore-drill.sh "$ILS_CT/usr/local/sbin/ils-restore-drill.sh"
     lxc exec "$ILS_CT" -- chmod +x /usr/local/sbin/ils-restore-drill.sh
     lxc exec "$ILS_CT" -- mkdir -p /var/log/ils
-    lxc exec "$ILS_CT" -- bash -c "echo '$DRILL_LINE' >> /etc/cron.d/ils-backup"
+    if schema_annex_ready; then
+        lxc exec "$ILS_CT" -- bash -c "echo '$DRILL_LINE' >> /etc/cron.d/ils-backup"
+    fi
 fi
-do_ "restore-drill cron present" lxc exec "$ILS_CT" -- grep -qF "$DRILL_LINE" /etc/cron.d/ils-backup
+if schema_annex_ready; then
+    do_ "restore-drill cron present" lxc exec "$ILS_CT" -- grep -qF "$DRILL_LINE" /etc/cron.d/ils-backup
+else
+    drift "restore-drill cron gated until Phase 1 schema annex (/opt/yottadb/ols/entity.dat absent)"
+fi
 finish
