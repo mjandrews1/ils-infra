@@ -65,9 +65,28 @@ EOF
 # appears - the annex must land deliberately, all at once).
 if [[ "$MODE" == "apply" && "${ILS_ANNEX:-}" == "1" ]]; then
     lxc file push /tmp/region_layout.gde "$ILS_CT/tmp/"
-    execute_in_ils 'd=$(dirname "$(readlink -f "$(command -v mumps)")") && $d/mumps -run GDE < /tmp/region_layout.gde' # TODO-verify GDE invocation
-    execute_in_ils 'd=$(dirname "$(readlink -f "$(command -v mumps)")") && mkdir -p /var/lib/yottadb/ols && cd /var/lib/yottadb && $d/mupip create -region=*' # creates .dat files
-    execute_in_ils 'd=$(dirname "$(readlink -f "$(command -v mumps)")") && find /var/lib/yottadb -name "*.dat" -exec $d/mupip set -journal=enable,nobefore,file={}.mjl {} \;' # TODO-verify filter syntax
+    # Installdir resolution: PROBE known paths (same set as ydb_installed),
+    # never command -v/readlink chains. Found live Nov 29 2026: inside
+    # `lxc exec` the command -v chain resolved to an empty installdir and
+    # the GDE step tried to execute "//mumps" (exit 127, which lxc surfaces
+    # as "Error: Command not found"; the annex aborted before any region
+    # landed). ydb_dist + ydb_gbldir are exported so GDE, mupip create and
+    # mupip set all read the SAME layout; the gld lives on the LUKS volume
+    # beside the data it describes (/var/lib/yottadb/ols/ils.gld).
+    # One chained command, so the annex lands all-at-once or not at all,
+    # per the gate's own rule. TODO-verify settles live on the next run:
+    # GDE honoring $ydb_gbldir, bare `mupip create` reading it, journal
+    # argument form. Journal files take the <name>.mjl convention (the
+    # --check probe below greps ols/*.mjl).
+    YDB_PROBE='d=""; for x in /usr/local/lib/yottadb/* /opt/yottadb /opt/yottadb/*; do test -x "$x/ydb" && d="$x" && break; done; test -n "$d" || { echo "ydb installdir not found" >&2; exit 1; }; export ydb_dist="$d" ydb_gbldir=/var/lib/yottadb/ols/ils.gld'
+    execute_in_ils "$YDB_PROBE"'
+        mkdir -p /var/lib/yottadb/ols && cd /var/lib/yottadb &&
+        "$d/mumps" -run GDE < /tmp/region_layout.gde &&
+        "$d/mupip" create &&
+        for f in /var/lib/yottadb/ydb.dat /var/lib/yottadb/ols/*.dat; do
+            test -e "$f" || { echo "mupip create did not produce $f" >&2; exit 1; }
+            "$d/mupip" set -journal="enable,nobefore,file=${f%.dat}.mjl" "$f" || exit 1
+        done' # TODO-verify: gld at $ydb_gbldir, bare mupip create, journal args
 fi
 # Check mode probes REALITY regardless of the gate: drift honestly reports
 # "annex not built yet" until Phase 1, and passes from the moment it lands.
