@@ -19,6 +19,42 @@ if [[ "$MODE" == "apply" ]]; then
 fi
 do_ "node_exporter installed" lxc exec "$ILS_CT" -- systemctl is-active prometheus-node-exporter
 do_ "textfile dir present" lxc exec "$ILS_CT" -- test -d "$TEXTFILE_DIR"
+# --- tailnet exposure of the GUEST exporter (Phase 0.5 observability
+# arm, Nov 29 2026): Prometheus lives on desktop (observer must not live
+# on the observed) and scrapes the guest exporter through an LXD proxy
+# device: desktop -> container:9101 (the container host's TAILNET
+# address) -> guest:9100. The guest ufw is default-deny incoming
+# (40-security), so the guest side needs explicit allows: the lxdbr0
+# subnet (classic forkproxy: the connection originates at the bridge
+# gateway) AND 100.64.0.0/10 (NAT-mode proxies preserve the tailnet
+# client source; the CGNAT range covers all tailnet IPs). Nothing here
+# opens the exporter to the LAN.
+TIP="$(tailscale ip -4)"
+GUEST_IP="$(lxc list "$ILS_CT" --format csv -c 4 | cut -d' ' -f1)"
+BRIDGE_NET="$(lxc network get lxdbr0 ipv4.address)"
+[[ -n "$TIP" && -n "$GUEST_IP" && -n "$BRIDGE_NET" ]] || { log "cannot resolve tailscale IP / guest IP / bridge subnet"; exit 2; }
+if [[ "$MODE" == "apply" ]]; then
+    # Refresh, not blind add: a guest DHCP address change would otherwise
+    # leave a stale connect= IP and a silently dead scrape; the --check
+    # probe below turns that into drift.
+    if [[ "$(lxc config device get "$ILS_CT" nodeexporter connect 2>/dev/null || true)" != "tcp:${GUEST_IP}:9100" ]]; then
+        lxc config device remove "$ILS_CT" nodeexporter 2>/dev/null || true
+        lxc config device add "$ILS_CT" nodeexporter proxy listen=tcp:"${TIP}":9101 connect=tcp:"${GUEST_IP}":9100
+    fi
+    lxc exec "$ILS_CT" -- ufw allow from "$BRIDGE_NET" to any port 9100 proto tcp comment 'ILS exporter, LXD proxy' || true
+    lxc exec "$ILS_CT" -- ufw allow from 100.64.0.0/10 to any port 9100 proto tcp comment 'ILS exporter, tailnet only' || true
+    # Host side: the proxy listens on the container host's tailscale
+    # address; allow the tailnet where a host firewall exists.
+    command -v ufw >/dev/null 2>&1 && ufw allow in on tailscale0 to any port 9101 proto tcp comment 'ILS guest exporter proxy, tailnet only' || true
+fi
+do_ "guest exporter proxy device present" bash -c '[[ "$(lxc config device get "$0" nodeexporter listen 2>/dev/null || true)" == "tcp:$1:9101" ]]' "$ILS_CT" "$TIP"
+do_ "proxy connect matches current guest IP" bash -c '[[ "$(lxc config device get "$0" nodeexporter connect 2>/dev/null || true)" == "tcp:$1:9100" ]]' "$ILS_CT" "$GUEST_IP"
+do_ "guest ufw allows exporter scrapes (bridge + tailnet)" bash -c '[[ $(lxc exec "$0" -- ufw show added 2>/dev/null | grep -c "9100/tcp") -ge 2 ]]' "$ILS_CT"
+if command -v ufw >/dev/null 2>&1; then
+    do_ "host firewall allows proxy port on tailnet" bash -c 'ufw show added | grep -q "tailscale0.*9101"'
+else
+    ok "no host firewall (proxy port open by default)"
+fi
 # --- watch.4th lag probe (sync-lag, THE pipeline-death metric) ---
 # The minute cron runs the wrapper, and the wrapper runs the pForth
 # binary AS THE INTERPRETER for the app repo's watch.4th (the .4th file

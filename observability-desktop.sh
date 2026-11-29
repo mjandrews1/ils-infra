@@ -1,0 +1,373 @@
+#!/usr/bin/env bash
+# observability-desktop.sh - the Phase 0.5 observability arm on desktop:
+# Prometheus + Alertmanager (PINNED UPSTREAM TARBALLS, our own systemd
+# units) + Grafana (official apt.grafana.com repo), scraping the fleet's
+# node_exporters over tailscale0 by MagicDNS names. Observer must not
+# live on the observed (Phase 0.5): the whole stack lands on desktop.
+#
+# PACKAGE-SOURCE CORRECTION (found while grounding this slice, Nov 29
+# 2026): the design notes' "prometheus-community repo" does NOT EXIST as
+# an APT source - prometheus.io ships binary tarballs only. The
+# not-trailing-archive intent therefore lands as pinned upstream
+# tarballs (versions hard-pinned below; upgrades are a deliberate act:
+# bump, re-run, verify). Alertmanager ships the same way. Grafana DOES
+# have an official repo (apt.grafana.com, OSS package "grafana").
+#
+# Trust model: every listener (prometheus :9090, alertmanager :9093,
+# grafana :3000) binds the TAILSCALE address only, matching the fleet
+# posture (loghost, tang). ufw rules are belt-and-suspenders (desktop
+# ufw stays disabled until the node-hardening port review). The TSDB
+# under /var/lib/prometheus is REGENERABLE and deliberately outside any
+# restic policy.
+#
+# Alertmanager Phase 1: alerts are VISIBLE in the Prometheus and
+# Alertmanager UIs but nobody is paged - real routing is Phase 4 by
+# design; the empty receiver is a deliberate no-op, not an accident.
+source "$(dirname "$0")/common.sh"; require_root
+[[ "$(hostname -s)" == "desktop" ]] || { log "observability-desktop.sh is for desktop only (this host: $(hostname -s)); refusing"; exit 3; }
+TIP="$(tailscale ip -4)"
+[[ -n "$TIP" ]] || { log "no tailscale address on this host"; exit 2; }
+PVERSION="3.16.0"   # prometheus.io, pinned; tarball URL verified live Nov 29 2026
+AVERSION="0.35.1"   # alertmanager, pinned; tarball URL verified live Nov 29 2026
+PURL="https://github.com/prometheus/prometheus/releases/download/v${PVERSION}/prometheus-${PVERSION}.linux-amd64.tar.gz"
+AURL="https://github.com/prometheus/alertmanager/releases/download/v${AVERSION}/alertmanager-${AVERSION}.linux-amd64.tar.gz"
+PDIR=/opt/prometheus
+ADIR=/opt/alertmanager
+ETC=/etc/prometheus
+AETC=/etc/alertmanager
+PROV=/etc/grafana/provisioning
+# --- tooling (desktop is a minimized image) ---
+[[ "$MODE" == "apply" ]] && apt-get install -y curl tar
+do_ "curl present (download and evidence tooling)" command -v curl
+# --- pinned tarballs -> /opt, plus service users ---
+if [[ "$MODE" == "apply" ]]; then
+    if [[ ! -x "$PDIR/prometheus" || "$(cat "$PDIR/.ils-version" 2>/dev/null)" != "$PVERSION" ]]; then
+        log "installing prometheus v$PVERSION from pinned tarball"
+        mkdir -p "$PDIR"
+        curl -fsSL --retry 3 "$PURL" -o /tmp/prometheus.tar.gz
+        tar -xzf /tmp/prometheus.tar.gz --strip-components=1 -C "$PDIR"
+        printf '%s\n' "$PVERSION" > "$PDIR/.ils-version"
+    fi
+    if [[ ! -x "$ADIR/alertmanager" || "$(cat "$ADIR/.ils-version" 2>/dev/null)" != "$AVERSION" ]]; then
+        log "installing alertmanager v$AVERSION from pinned tarball"
+        mkdir -p "$ADIR"
+        curl -fsSL --retry 3 "$AURL" -o /tmp/alertmanager.tar.gz
+        tar -xzf /tmp/alertmanager.tar.gz --strip-components=1 -C "$ADIR"
+        printf '%s\n' "$AVERSION" > "$ADIR/.ils-version"
+    fi
+    id -u prometheus >/dev/null 2>&1 || useradd --system --home-dir /var/lib/prometheus --shell /usr/sbin/nologin prometheus
+    id -u alertmanager >/dev/null 2>&1 || useradd --system --home-dir /var/lib/alertmanager --shell /usr/sbin/nologin alertmanager
+    mkdir -p /var/lib/prometheus /var/lib/alertmanager
+    chown prometheus:prometheus /var/lib/prometheus
+    chown alertmanager:alertmanager /var/lib/alertmanager
+fi
+do_ "prometheus binary present, pinned v$PVERSION" bash -c '[[ -x "$1/prometheus" && "$(cat "$1/.ils-version" 2>/dev/null)" == "$0" ]]' "$PVERSION" "$PDIR"
+do_ "alertmanager binary present, pinned v$AVERSION" bash -c '[[ -x "$1/alertmanager" && "$(cat "$1/.ils-version" 2>/dev/null)" == "$0" ]]' "$AVERSION" "$ADIR"
+# --- configs (rewritten every apply; cheap, idempotent-by-overwrite) ---
+if [[ "$MODE" == "apply" ]]; then
+    mkdir -p "$ETC" "$AETC"
+    cat > "$ETC/prometheus.yml" << 'EOF'
+# ILS fleet scrape config (Phase 0.5): MagicDNS names over tailscale0.
+# dailydriver deliberately absent (workstation, not infrastructure).
+# container:9101 is the LXD proxy to the ils guest exporter
+# (70-monitoring.sh); the host exporters come from 72-nodeexporter.sh.
+global:
+  scrape_interval: 30s
+  evaluation_interval: 30s
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['desktop:9093']
+rule_files:
+  - /etc/prometheus/ils-alerts.yml
+scrape_configs:
+  - job_name: node-exporters
+    static_configs:
+      - targets: ['container:9100', 'bouncer:9100', 'storage:9100', 'desktop:9100']
+  - job_name: ils-guest-exporter
+    static_configs:
+      - targets: ['container:9101']
+  - job_name: prometheus
+    static_configs:
+      - targets: ['desktop:9090']
+EOF
+    cat > "$ETC/ils-alerts.yml" << 'EOF'
+# ILS Phase 1 alert rules. Series-name discipline (the run_bench.py
+# lesson): every rule references a series that EXISTS today or carries
+# the honest state of its producer in a comment. NTP rules
+# (meshgraph_ntp_offset_ms / meshgraph_ntp_synced) are DELIBERATELY
+# absent: timed.sh was drafted but never landed, so those series have
+# no producer. PerfBandRed is absent for the same reason (run_bench.py
+# does not exist yet).
+groups:
+  - name: ils-pipeline
+    rules:
+      # THE pipeline-death metric: writers append ^zchg records, the
+      # ils-sync daemon projects them within its 5s poll, so healthy lag
+      # is ALWAYS 0. Climbing lag = dead or wedged daemon. Phase 0.5
+      # mandates a "sync queue-depth alarm on change-log global lag"
+      # without a number; >10 records is the chosen default: two daemon
+      # polls would clear it, 10 tolerates bursts without hiding a
+      # real death.
+      - alert: MeshSyncLag
+        expr: meshgraph_sync_lag > 10
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "sync pipeline lagging {{ $value }} records (daemon dead or wedged?)"
+      # Dead cron / dead wrapper: probe_ts is stamped by the wrapper on
+      # every run (the probe ABI has no clock word by design).
+      - alert: MeshProbeStale
+        expr: time() - meshgraph_sync_probe_ts > 120
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "watch.4th probe not run for {{ $value }}s (dead cron or wrapper)"
+      - alert: MeshProbeFailed
+        expr: meshgraph_sync_probe_success == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "watch.4th probe reports a read failure"
+      - alert: LoghostStale
+        expr: meshgraph_loghost_stale_hosts > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} fleet journals not received in the last hour"
+      - alert: NodeDown
+        expr: up{job=~"node-exporters|ils-guest-exporter"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "exporter target down: {{ $labels.instance }}"
+      # Backup producers exist and the crons are armed, BUT ils-backup.sh
+      # still carries TODO-verify placeholders (flagged follow-up), so
+      # these two rules are honest-but-noisy until the backup slice
+      # lands: BackupMissing fires until the first real successful run
+      # (next armed slot: Nov 30 02:30 UTC) writes its timestamp.
+      - alert: BackupAge
+        expr: time() - meshgraph_mupip_backup_ts > 93600
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "last successful mupip backup older than 26h"
+      - alert: BackupMissing
+        expr: absent(meshgraph_mupip_backup_ts)
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "no successful backup timestamp has ever been recorded"
+      - alert: RestoreDrillFailed
+        expr: meshgraph_restore_drill_exit != 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "restore drill exited nonzero: {{ $value }}"
+EOF
+    cat > "$AETC/alertmanager.yml" << 'EOF'
+# Phase 1: alert VISIBILITY only. Nobody is paged - real routing
+# (email / push) is Phase 4 by design. The empty receiver is a
+# deliberate no-op; alerts are visible in the Prometheus (:9090) and
+# Alertmanager (:9093) UIs, tailnet-only.
+global:
+  resolve_timeout: 5m
+route:
+  group_by: ['alertname']
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  receiver: phase1-log
+receivers:
+  - name: phase1-log
+inhibit_rules: []
+EOF
+fi
+# --- systemd units (written every apply; restart picks up edits) ---
+if [[ "$MODE" == "apply" ]]; then
+    cat > /etc/systemd/system/prometheus.service << EOF
+[Unit]
+Description=Prometheus (ILS, pinned upstream tarball v${PVERSION})
+Wants=network-online.target
+After=network-online.target tailscaled.service
+
+[Service]
+User=prometheus
+# Bound to the tailscale address (tailnet-only posture). tailscaled must
+# own the IP first, so on-failure restarts retry the bind until it does.
+ExecStart=${PDIR}/prometheus --config.file=${ETC}/prometheus.yml --storage.tsdb.path=/var/lib/prometheus --web.listen-address=${TIP}:9090
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    cat > /etc/systemd/system/alertmanager.service << EOF
+[Unit]
+Description=Alertmanager (ILS, pinned upstream tarball v${AVERSION})
+Wants=network-online.target
+After=network-online.target tailscaled.service prometheus.service
+
+[Service]
+User=alertmanager
+ExecStart=${ADIR}/alertmanager --config.file=${AETC}/alertmanager.yml --storage.path=/var/lib/alertmanager --web.listen-address=${TIP}:9093
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl enable prometheus alertmanager
+    systemctl restart prometheus alertmanager
+fi
+do_ "prometheus active" systemctl is-active prometheus
+do_ "prometheus config valid (promtool check config, rules included)" "$PDIR/promtool" check config "$ETC/prometheus.yml"
+do_ "alert rules valid (promtool check rules)" "$PDIR/promtool" check rules "$ETC/ils-alerts.yml"
+do_ "prometheus API answers on tailnet" bash -c 'curl -fsS -o /dev/null "http://$0:9090/api/v1/status/config"' "$TIP"
+do_ "alertmanager config valid (amtool check-config)" "$ADIR/amtool" check-config "$AETC/alertmanager.yml"
+do_ "alertmanager active" systemctl is-active alertmanager
+do_ "alertmanager UI answers on tailnet" bash -c 'curl -fsS -o /dev/null "http://$0:9093/"' "$TIP"
+# --- Grafana (official apt repo, OSS package) ---
+if [[ "$MODE" == "apply" ]]; then
+    if ! file_contains /etc/apt/sources.list.d/grafana.list "apt.grafana.com"; then
+        apt-get install -y apt-transport-https wget gnupg
+        mkdir -p /etc/apt/keyrings
+        # grafana.com docs, verified live Nov 29 2026: gpg-full.key is the
+        # current documented key form (the 2023-era gpg.key still resolves
+        # but this is the documented one).
+        wget -q -O /etc/apt/keyrings/grafana.asc https://apt.grafana.com/gpg-full.key
+        chmod 644 /etc/apt/keyrings/grafana.asc
+        printf '%s\n' "deb [signed-by=/etc/apt/keyrings/grafana.asc] https://apt.grafana.com stable main" > /etc/apt/sources.list.d/grafana.list
+        apt-get update
+    fi
+    apt-get install -y grafana
+fi
+do_ "grafana installed" dpkg -s grafana
+do_ "grafana apt repo registered" file_contains /etc/apt/sources.list.d/grafana.list "apt.grafana.com"
+# --- Grafana tailnet bind (env override, GF_<SECTION>_<KEY>; the loghost
+# drop-in pattern: the packaged unit is untouched, one file to delete) ---
+S=/etc/systemd/system/grafana-server.service.d
+if [[ "$MODE" == "apply" ]] && ! file_contains "$S/ils-tailnet.conf" "GF_SERVER_HTTP_ADDR=${TIP}"; then
+    mkdir -p "$S"
+    printf '%s\n' '[Service]' "Environment=\"GF_SERVER_HTTP_ADDR=${TIP}\"" > "$S/ils-tailnet.conf"
+    systemctl daemon-reload
+fi
+do_ "grafana bound to tailnet address" file_contains "$S/ils-tailnet.conf" "GF_SERVER_HTTP_ADDR=${TIP}"
+# --- Grafana provisioning: datasource + dashboard, NO click-ops ---
+# (Phase 0.5 contract: the datasource is http://desktop:9090 via
+# provisioning YAML in the infra repo, never a hand-clicked UI setting.)
+if [[ "$MODE" == "apply" ]]; then
+    mkdir -p "$PROV/datasources" "$PROV/dashboards" /var/lib/grafana/dashboards
+    cat > "$PROV/datasources/ils.yml" << 'EOF'
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    type: prometheus
+    uid: ils-prometheus
+    access: proxy
+    url: http://desktop:9090
+    isDefault: true
+    editable: false
+EOF
+    cat > "$PROV/dashboards/ils.yml" << 'EOF'
+apiVersion: 1
+providers:
+  - name: ILS
+    folder: ILS
+    type: file
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards
+EOF
+    cat > /var/lib/grafana/dashboards/ils-phase1.json << 'EOF'
+{
+  "uid": "ils-phase1",
+  "title": "ILS Phase 1: sync pipeline",
+  "tags": ["ils", "meshgraph"],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Sync lag (unprojected ^zchg records)",
+      "datasource": {"type": "prometheus", "uid": "ils-prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "fieldConfig": {"defaults": {"custom": {"drawStyle": "line", "fillOpacity": 10, "lineWidth": 1}, "color": {"mode": "palette-classic"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 10}]}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "single"}},
+      "targets": [{"refId": "A", "expr": "meshgraph_sync_lag", "legendFormat": "lag"}]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Change-log head vs checkpoint",
+      "datasource": {"type": "prometheus", "uid": "ils-prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "fieldConfig": {"defaults": {"custom": {"drawStyle": "line", "fillOpacity": 10, "lineWidth": 1}, "color": {"mode": "palette-classic"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "single"}},
+      "targets": [
+        {"refId": "A", "expr": "meshgraph_sync_head", "legendFormat": "head"},
+        {"refId": "B", "expr": "meshgraph_sync_checkpoint", "legendFormat": "checkpoint"}
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Probe success",
+      "datasource": {"type": "prometheus", "uid": "ils-prometheus"},
+      "gridPos": {"h": 5, "w": 6, "x": 0, "y": 8},
+      "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 1}]}}, "overrides": []},
+      "options": {"colorMode": "background", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"refId": "A", "expr": "meshgraph_sync_probe_success"}]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Probe age (s)",
+      "datasource": {"type": "prometheus", "uid": "ils-prometheus"},
+      "gridPos": {"h": 5, "w": 6, "x": 6, "y": 8},
+      "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 120}]}}, "overrides": []},
+      "options": {"colorMode": "background", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"refId": "A", "expr": "time() - meshgraph_sync_probe_ts"}]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Targets up (node exporters)",
+      "datasource": {"type": "prometheus", "uid": "ils-prometheus"},
+      "gridPos": {"h": 5, "w": 12, "x": 12, "y": 8},
+      "fieldConfig": {"defaults": {"custom": {"drawStyle": "line", "fillOpacity": 10, "lineWidth": 1}, "color": {"mode": "palette-classic"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "single"}},
+      "targets": [{"refId": "A", "expr": "up{job=~\"node-exporters|ils-guest-exporter\"}", "legendFormat": "{{instance}}"}]
+    }
+  ]
+}
+EOF
+    chown -R grafana:grafana /var/lib/grafana/dashboards
+    systemctl restart grafana-server
+fi
+do_ "grafana datasource provisioned (http://desktop:9090, default)" file_contains "$PROV/datasources/ils.yml" "http://desktop:9090"
+do_ "grafana dashboard provisioned" bash -c 'test -s "$0" && grep -q "ils-phase1" "$0"' /var/lib/grafana/dashboards/ils-phase1.json
+do_ "grafana active" systemctl is-active grafana-server
+do_ "grafana answers on tailnet" bash -c 'curl -fsS -o /dev/null "http://$0:3000/api/health"' "$TIP"
+# --- firewall rules (belt-and-suspenders; see the trust-model note) ---
+[[ "$MODE" == "apply" ]] && ufw allow in on tailscale0 to any port 9090 proto tcp comment 'ILS prometheus, tailnet only'
+[[ "$MODE" == "apply" ]] && ufw allow in on tailscale0 to any port 9093 proto tcp comment 'ILS alertmanager, tailnet only'
+[[ "$MODE" == "apply" ]] && ufw allow in on tailscale0 to any port 3000 proto tcp comment 'ILS grafana, tailnet only'
+do_ "ufw allows prometheus 9090 on tailnet" bash -c 'ufw show added | grep -q "tailscale0.*9090"'
+do_ "ufw allows alertmanager 9093 on tailnet" bash -c 'ufw show added | grep -q "tailscale0.*9093"'
+do_ "ufw allows grafana 3000 on tailnet" bash -c 'ufw show added | grep -q "tailscale0.*3000"'
+# --- MagicDNS: the scrape config and the AM target are all names ---
+do_ "MagicDNS resolves scrape targets (container/bouncer/storage/desktop)" bash -c 'for h in container bouncer storage desktop; do getent hosts "$h" >/dev/null || exit 1; done'
+log "MANUAL follow-ups: (1) change the grafana admin password on first login (default admin/admin; tailnet-only binding is the interim gate); (2) target-health evidence: curl -s http://$TIP:9090/api/v1/targets should show every target up once 72-nodeexporter.sh has run on container/bouncer/storage and 70-monitoring.sh on container; (3) desktop ufw enable stays deferred to node hardening (loghost-desktop.sh note)."
+finish

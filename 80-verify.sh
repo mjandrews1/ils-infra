@@ -8,9 +8,12 @@
 # genuine mid-script aborts).
 # logs-forward.sh added Nov 29 2026 (fleet loghost senders; includes the
 # ils guest section because this sweep runs on the container host).
+# 72-nodeexporter.sh added Nov 29 2026 (host exporter, fleet-wide; the
+# container host is one of the observed nodes, so the sweep covers it
+# here - the other nodes run the same script manually).
 source "$(dirname "$0")/common.sh"; require_root
 FAILED=0
-for script in 00-preflight.sh 10-lxd.sh 20-yottadb.sh 30-tarantool.sh 40-security.sh 45-clevis.sh 50-pforth.sh 60-backup.sh 70-monitoring.sh 85-drill.sh logs-forward.sh; do
+for script in 00-preflight.sh 10-lxd.sh 20-yottadb.sh 30-tarantool.sh 40-security.sh 45-clevis.sh 50-pforth.sh 60-backup.sh 70-monitoring.sh 72-nodeexporter.sh 85-drill.sh logs-forward.sh; do
     log "=== $script --check ==="
     if ! bash "$(dirname "$0")/$script" --check; then
         FAILED=$((FAILED+1))
