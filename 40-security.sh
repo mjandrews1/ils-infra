@@ -18,10 +18,12 @@ do_ "ufw active" bash -c 'lxc exec ils -- ufw status | grep -q "Status: active"'
 # the guest clock is checked to track the host clock. The chrony package
 # left installed in the guest is harmless (the condition keeps it dead).
 if [[ "$MODE" == "apply" ]]; then
-    systemctl is-active chrony >/dev/null 2>&1 || systemctl is-active systemd-timesyncd >/dev/null 2>&1 \
-        || apt-get install -y chrony
-    systemctl enable --now chrony 2>/dev/null || true
-    systemctl enable --now systemd-timesyncd 2>/dev/null || true
+    # chrony owns the host clock (73-timed.sh canonicalization, Nov 29
+    # 2026). The old block enabled BOTH chrony and timesyncd; two
+    # steers is a fight, so timesyncd is deliberately NOT enabled here
+    # anymore (73-timed.sh disables it and keeps it disabled).
+    systemctl is-active chrony >/dev/null 2>&1 || apt-get install -y chrony
+    systemctl enable --now chrony
 fi
 do_ "host time-sync service active" bash -c 'systemctl is-active chrony >/dev/null 2>&1 || systemctl is-active systemd-timesyncd >/dev/null 2>&1'
 do_ "host clock NTP-synchronized" bash -c 'for i in 1 2 3 4 5 6 7 8; do timedatectl show -p NTPSynchronized 2>/dev/null | grep -q yes && exit 0; sleep 5; done; exit 1'

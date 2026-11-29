@@ -105,10 +105,10 @@ EOF
     cat > "$ETC/ils-alerts.yml" << 'EOF'
 # ILS Phase 1 alert rules. Series-name discipline (the run_bench.py
 # lesson): every rule references a series that EXISTS today or carries
-# the honest state of its producer in a comment. NTP rules
-# (meshgraph_ntp_offset_ms / meshgraph_ntp_synced) are DELIBERATELY
-# absent: timed.sh was drafted but never landed, so those series have
-# no producer. PerfBandRed is absent for the same reason (run_bench.py
+# the honest state of its producer in a comment. NTP rules went live
+# with the 73-timed.sh slice (Nov 29 2026): the emitters now produce
+# meshgraph_ntp_offset_ms / meshgraph_ntp_synced / meshgraph_ntp_probe_ts
+# on every observed host. PerfBandRed is still absent (run_bench.py
 # does not exist yet).
 groups:
   - name: ils-pipeline
@@ -182,6 +182,34 @@ groups:
           severity: critical
         annotations:
           summary: "restore drill exited nonzero: {{ $value }}"
+      # NTP (73-timed.sh producer, thresholds from the Nov 25 draft):
+      # 50ms is far tighter than $H's 1s precision - hear about drift
+      # long before as-of math misleads. intra-fleet skew is bounded by
+      # construction (identical source set on all nodes).
+      - alert: MeshNtpOffset
+        expr: abs(meshgraph_ntp_offset_ms) > 50
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "NTP offset {{ $value }}ms on {{ $labels.instance }}"
+      - alert: MeshNtpUnsynced
+        expr: meshgraph_ntp_synced == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "NTP not synchronized on {{ $labels.instance }}"
+      # Timer-death class (the watch.4th dead-cron lesson): a dead
+      # ils-ntp.timer leaves the last .prom file in place forever.
+      # 5-min cadence, so 900s means at least 3 missed ticks.
+      - alert: MeshNtpStale
+        expr: time() - meshgraph_ntp_probe_ts > 900
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "NTP emitter not run for {{ $value }}s (dead timer?)"
 EOF
     cat > "$AETC/alertmanager.yml" << 'EOF'
 # Phase 1: alert VISIBILITY only. Nobody is paged - real routing
@@ -371,6 +399,16 @@ EOF
       "fieldConfig": {"defaults": {"custom": {"drawStyle": "line", "fillOpacity": 10, "lineWidth": 1}, "color": {"mode": "palette-classic"}}, "overrides": []},
       "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "single"}},
       "targets": [{"refId": "A", "expr": "up{job=~\"node-exporters|ils-guest-exporter\"}", "legendFormat": "{{instance}}"}]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "NTP offset (ms)",
+      "datasource": {"type": "prometheus", "uid": "ils-prometheus"},
+      "gridPos": {"h": 5, "w": 24, "x": 0, "y": 13},
+      "fieldConfig": {"defaults": {"custom": {"drawStyle": "line", "fillOpacity": 10, "lineWidth": 1}, "color": {"mode": "palette-classic"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 50}]}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "single"}},
+      "targets": [{"refId": "A", "expr": "meshgraph_ntp_offset_ms", "legendFormat": "{{instance}}"}]
     }
   ]
 }
