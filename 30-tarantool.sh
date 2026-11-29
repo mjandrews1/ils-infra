@@ -45,6 +45,29 @@ box.cfg {
   log_level = 5,
   log = "/var/log/tarantool/ils.log",
 }
+-- App-schema hook (meshgraph-ils repo): infra must not REQUIRE the app
+-- repo, so load its spaces/grants only when the clone is present; absent
+-- clone = warn and stay up (the sync daemon retries; spaces are
+-- disposable projections, rebuild-from-globals is the identity).
+local schema_path = '/opt/meshgraph-ils/ils/tarantool/schema.lua'
+local log = require('log')
+local fh = io.open(schema_path, 'r')
+if fh then
+    fh:close()
+    local chunk, load_err = loadfile(schema_path)
+    if chunk then
+        local ok, call_err = pcall(chunk)
+        if ok then
+            log.info('meshgraph schema loaded: ' .. schema_path)
+        else
+            log.error('meshgraph schema failed: ' .. tostring(call_err))
+        end
+    else
+        log.error('meshgraph schema unparseable: ' .. tostring(load_err))
+    end
+else
+    log.warn('meshgraph schema absent (clone meshgraph-ils to load spaces): ' .. schema_path)
+end
 EOF
     lxc file push /tmp/instances_enabled/ils.lua "$ILS_CT/etc/tarantool/instances_enabled/ils.lua"
     mkdir -p /tmp/ils-units
@@ -66,8 +89,13 @@ WantedBy=multi-user.target
 EOF
     lxc file push /tmp/ils-units/tarantool-ils.service "$ILS_CT/etc/systemd/system/tarantool-ils.service"
     execute_in_ils "systemctl daemon-reload"
+    # Config changed on re-apply: bounce the instance so box.cfg and the
+    # app-schema hook are re-read (safe: wal_mode="write" recovers; spaces
+    # are disposable projections).
+    execute_in_ils "systemctl restart tarantool-ils"
 fi
 do_ "instance config present" lxc exec "$ILS_CT" -- test -f /etc/tarantool/instances_enabled/ils.lua
+do_ "app-schema hook in instance config" lxc exec "$ILS_CT" -- grep -qF "meshgraph-ils/ils/tarantool/schema.lua" /etc/tarantool/instances_enabled/ils.lua
 [[ "$MODE" == "apply" ]] && lxc exec "$ILS_CT" -- systemctl enable --now tarantool-ils 2>/dev/null || true
 do_ "systemd unit 'tarantool-ils' enabled" lxc exec "$ILS_CT" -- systemctl is-enabled tarantool-ils
 do_ "tarantool-ils active" lxc exec "$ILS_CT" -- systemctl is-active tarantool-ils
