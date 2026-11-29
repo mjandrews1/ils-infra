@@ -242,13 +242,17 @@ fi
 do_ "prometheus active" systemctl is-active prometheus
 do_ "prometheus config valid (promtool check config, rules included)" "$PDIR/promtool" check config "$ETC/prometheus.yml"
 do_ "alert rules valid (promtool check rules)" "$PDIR/promtool" check rules "$ETC/ils-alerts.yml"
-# Retry loop: systemctl restart returns before the listener binds (the
-# first live apply failed the API check in the same second as the
-# restart, found Nov 29 2026); up to 15 s of retries in apply AND check.
-do_ "prometheus API answers on tailnet" bash -c 'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do curl -fsS -o /dev/null "http://$0:9090/api/v1/status/config" && exit 0; sleep 1; done; exit 1' "$TIP"
+# Retry loop, silent retries (-fs, no -S): systemctl restart returns
+# before the listener binds. 15 s covers prometheus/alertmanager; the
+# FIRST grafana boot took ~3 MINUTES live (Nov 29 2026: the background
+# plugin installer downloads/updates every bundled plugin before the
+# HTTP listener comes up), so grafana gets 90 x 2 s. Restarts are fast
+# once plugins settle; the long budget only ever waits when something
+# is genuinely broken.
+do_ "prometheus API answers on tailnet" bash -c 'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do curl -fs -o /dev/null "http://$0:9090/api/v1/status/config" && exit 0; sleep 1; done; exit 1' "$TIP"
 do_ "alertmanager config valid (amtool check-config)" "$ADIR/amtool" check-config "$AETC/alertmanager.yml"
 do_ "alertmanager active" systemctl is-active alertmanager
-do_ "alertmanager UI answers on tailnet" bash -c 'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do curl -fsS -o /dev/null "http://$0:9093/" && exit 0; sleep 1; done; exit 1' "$TIP"
+do_ "alertmanager UI answers on tailnet" bash -c 'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do curl -fs -o /dev/null "http://$0:9093/" && exit 0; sleep 1; done; exit 1' "$TIP"
 # --- Grafana (official apt repo, OSS package) ---
 if [[ "$MODE" == "apply" ]]; then
     if ! file_contains /etc/apt/sources.list.d/grafana.list "apt.grafana.com"; then
@@ -372,16 +376,30 @@ EOF
 }
 EOF
     chown -R grafana:grafana /var/lib/grafana/dashboards
+    # The grafana deb leaves the unit DISABLED ("NOT starting on
+    # installation"; found live Nov 29 2026 via systemctl status) - a
+    # restart alone would not survive a reboot.
+    systemctl enable grafana-server
     systemctl restart grafana-server
+    # Firewall rules are CONFIG, not health: they land HERE, ahead of
+    # every health check, so a slow or broken service can never keep
+    # them from being added (found live: the grafana slow-boot FAIL
+    # aborted the apply before these lines ran, twice).
+    ufw allow in on tailscale0 to any port 9090 proto tcp comment 'ILS prometheus, tailnet only'
+    ufw allow in on tailscale0 to any port 9093 proto tcp comment 'ILS alertmanager, tailnet only'
+    ufw allow in on tailscale0 to any port 3000 proto tcp comment 'ILS grafana, tailnet only'
 fi
 do_ "grafana datasource provisioned (http://${TIP}:9090, default)" file_contains "$PROV/datasources/ils.yml" "http://${TIP}:9090"
 do_ "grafana dashboard provisioned" bash -c 'test -s "$0" && grep -q "ils-phase1" "$0"' /var/lib/grafana/dashboards/ils-phase1.json
+do_ "grafana enabled at boot" systemctl is-enabled grafana-server
 do_ "grafana active" systemctl is-active grafana-server
-do_ "grafana answers on tailnet" bash -c 'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do curl -fsS -o /dev/null "http://$0:3000/api/health" && exit 0; sleep 1; done; exit 1' "$TIP"
-# --- firewall rules (belt-and-suspenders; see the trust-model note) ---
-[[ "$MODE" == "apply" ]] && ufw allow in on tailscale0 to any port 9090 proto tcp comment 'ILS prometheus, tailnet only'
-[[ "$MODE" == "apply" ]] && ufw allow in on tailscale0 to any port 9093 proto tcp comment 'ILS alertmanager, tailnet only'
-[[ "$MODE" == "apply" ]] && ufw allow in on tailscale0 to any port 3000 proto tcp comment 'ILS grafana, tailnet only'
+# First grafana boot is minutes, not seconds (the background plugin
+# installer downloads/updates every bundled plugin before the HTTP
+# listener binds; found live Nov 29 2026, ~3 min); 90 x 2 s budget.
+do_ "grafana answers on tailnet" bash -c 'for i in $(seq 1 90); do curl -fs -o /dev/null "http://$0:3000/api/health" && exit 0; sleep 2; done; exit 1' "$TIP"
+# --- firewall rules (belt-and-suspenders; the ALLOW lines live in the
+# last apply block, ahead of every health check, so a slow or broken
+# service can never block them) ---
 do_ "ufw allows prometheus 9090 on tailnet" bash -c 'ufw show added | grep -q "tailscale0.*9090"'
 do_ "ufw allows alertmanager 9093 on tailnet" bash -c 'ufw show added | grep -q "tailscale0.*9093"'
 do_ "ufw allows grafana 3000 on tailnet" bash -c 'ufw show added | grep -q "tailscale0.*3000"'
