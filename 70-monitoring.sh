@@ -49,7 +49,11 @@ if [[ "$MODE" == "apply" ]]; then
 fi
 do_ "guest exporter proxy device present" bash -c '[[ "$(lxc config device get "$0" nodeexporter listen 2>/dev/null || true)" == "tcp:$1:9101" ]]' "$ILS_CT" "$TIP"
 do_ "proxy connect matches current guest IP" bash -c '[[ "$(lxc config device get "$0" nodeexporter connect 2>/dev/null || true)" == "tcp:$1:9100" ]]' "$ILS_CT" "$GUEST_IP"
-do_ "guest ufw allows exporter scrapes (bridge + tailnet)" bash -c '[[ $(lxc exec "$0" -- ufw show added 2>/dev/null | grep -c "9100/tcp") -ge 2 ]]' "$ILS_CT"
+# ufw show added prints rule COMMAND SYNTAX ("ufw allow from ... to any
+# port 9100 proto tcp"), not iptables-style "9100/tcp" - the first live
+# run failed on exactly that (found Nov 29 2026; the loghost "port $N"
+# grep pattern was the proven one all along).
+do_ "guest ufw allows exporter scrapes (bridge + tailnet)" bash -c '[[ $(lxc exec "$0" -- ufw show added 2>/dev/null | grep -c "to any port 9100 proto tcp") -ge 2 ]]' "$ILS_CT"
 if command -v ufw >/dev/null 2>&1; then
     do_ "host firewall allows proxy port on tailnet" bash -c 'ufw show added | grep -q "tailscale0.*9101"'
 else
