@@ -28,40 +28,52 @@ do_ "yottadb installed" ydb_installed
 # the .dat files land.
 cat > /tmp/region_layout.gde << 'EOF'
 ! /tmp/region_layout.gde - GDE script: schema-per-region layout
-change -segment DEFAULT -file="/var/lib/yottadb/ydb.dat" -access_method=BG -block=4096
-change -region DEFAULT -record=4080 -key=255 -journal=enable -nnull_subscripts=false
+! Syntax live-verified against YottaDB r2.04 (sandbox rehearsal, Nov 29
+! 2026, same release binary the guest runs): names are BARE (entity, not
+! ^entity); add -region takes -DYNAMIC= (not -dyn_segment=); journals are
+! -JOURNAL=(nobefore_image) (ENABLE is not a GDE keyword); -FILE= must be
+! the LAST qualifier on a segment line (it swallows everything after it -
+! found live when mupip create emitted a file literally named
+! "entity.dat -block=16384"); -nnull_subscripts is not a valid qualifier
+! here (template default already covers it). Comments on their own lines.
+change -segment DEFAULT -access_method=BG -block=4096 -file=/var/lib/yottadb/ydb.dat
+change -region DEFAULT -record=4080 -key=255 -journal=(nobefore_image)
 add -name %ydb* -region=DEFAULT
-add -region ENTITY -dyn_segment=ENTITY -record=4080 -key=1019 -journal=enable
-add -segment ENTITY -file="/var/lib/yottadb/ols/entity.dat" -block=16384
-add -name ^entity -region=ENTITY
-add -region MESH -dyn_segment=MESH -record=4080 -key=1019 -journal=enable
-add -segment MESH -file="/var/lib/yottadb/ols/mesh.dat" -block=16384
-add -name ^mesh -region=MESH
-add -region LINK -dyn_segment=LINK -record=4080 -key=1019 -journal=enable
-add -segment LINK -file="/var/lib/yottadb/ols/link.dat" -block=16384
-add -name ^link* -region=LINK ! ^link, ^linkIdx, ^meshEdge
-add -region ZCHG -dyn_segment=ZCHG -record=1019 -key=1019 -journal=enable
-add -segment ZCHG -file="/var/lib/yottadb/ols/zchg.dat" -block=4096
-add -name ^zchg* -region=ZCHG ! ^zchg AND ^zchgSeq: the change log and its
-! sequence counter are ONE unit for the sync daemon and the crash-recovery
-! drill - same region, same journal. (Cross-layer fix, Nov 27 2026.)
-add -region CIRC -dyn_segment=CIRC -record=4080 -key=1019 -journal=enable
-add -segment CIRC -file="/var/lib/yottadb/ols/circ.dat" -block=8192
-add -name ^loan* -region=CIRC ! ^loan, ^loanSeq - written by CIRC.m
-add -name ^item* -region=CIRC ! item status/loan pointers
-add -name ^patron* -region=CIRC ! PII boundary: patron data lives ONLY here
-add -region ERM -dyn_segment=ERM -record=4080 -key=1019 -journal=enable
-add -segment ERM -file="/var/lib/yottadb/ols/erm.dat" -block=8192
-add -name ^erm -region=ERM
-add -name ^isn -region=ERM ! ^isn (issn-issnl) rides ERM/serial identity
+add -region ENTITY -dynamic=ENTITY -record=4080 -key=1019 -journal=(nobefore_image)
+add -segment ENTITY -block=16384 -file=/var/lib/yottadb/ols/entity.dat
+add -name entity -region=ENTITY
+add -region MESH -dynamic=MESH -record=4080 -key=1019 -journal=(nobefore_image)
+add -segment MESH -block=16384 -file=/var/lib/yottadb/ols/mesh.dat
+add -name mesh -region=MESH
+add -region LINK -dynamic=LINK -record=4080 -key=1019 -journal=(nobefore_image)
+add -segment LINK -block=16384 -file=/var/lib/yottadb/ols/link.dat
+! ^link, ^linkIdx, ^meshEdge ride LINK
+add -name link* -region=LINK
+add -region ZCHG -dynamic=ZCHG -record=1019 -key=1019 -journal=(nobefore_image)
+add -segment ZCHG -block=4096 -file=/var/lib/yottadb/ols/zchg.dat
+! ^zchg AND ^zchgSeq: the change log and its sequence counter are ONE
+! unit for the sync daemon and the crash-recovery drill - same region,
+! same journal. (Cross-layer fix, Nov 27 2026.)
+add -name zchg* -region=ZCHG
+add -region CIRC -dynamic=CIRC -record=4080 -key=1019 -journal=(nobefore_image)
+add -segment CIRC -block=8192 -file=/var/lib/yottadb/ols/circ.dat
+! ^loan, ^loanSeq - written by CIRC.m; item status/loan pointers;
+! PII boundary: patron data lives ONLY here
+add -name loan* -region=CIRC
+add -name item* -region=CIRC
+add -name patron* -region=CIRC
+add -region ERM -dynamic=ERM -record=4080 -key=1019 -journal=(nobefore_image)
+add -segment ERM -block=8192 -file=/var/lib/yottadb/ols/erm.dat
+! ^erm; ^isn (issn-issnl) rides ERM/serial identity
+add -name erm -region=ERM
+add -name isn -region=ERM
 show -name
 exit
 EOF
 # GATE (decision Nov 29 2026): the GDE schema annex below is PHASE-1 work.
 # 20-yottadb verifies the installation here and now; region creation runs
 # only on an explicit opt-in (ILS_ANNEX=1) so a routine apply sweep can
-# never half-land the annex (the GDE/mupip invocations still carry Phase-1
-# TODO-verify items, and 60-backup arms its crons the moment entity.dat
+# never half-land the annex (60-backup arms its crons the moment entity.dat
 # appears - the annex must land deliberately, all at once).
 if [[ "$MODE" == "apply" && "${ILS_ANNEX:-}" == "1" ]]; then
     lxc file push /tmp/region_layout.gde "$ILS_CT/tmp/"
@@ -73,11 +85,6 @@ if [[ "$MODE" == "apply" && "${ILS_ANNEX:-}" == "1" ]]; then
     # landed). ydb_dist + ydb_gbldir are exported so GDE, mupip create and
     # mupip set all read the SAME layout; the gld lives on the LUKS volume
     # beside the data it describes (/var/lib/yottadb/ols/ils.gld).
-    # One chained command, so the annex lands all-at-once or not at all,
-    # per the gate's own rule. TODO-verify settles live on the next run:
-    # GDE honoring $ydb_gbldir, bare `mupip create` reading it, journal
-    # argument form. Journal files take the <name>.mjl convention (the
-    # --check probe below greps ols/*.mjl).
     # Gap-audit item 5 (predicted Nov 25, found live Nov 29 2026): the
     # passthrough volume is owned by host root (uid 0), which is UNMAPPED
     # in the unprivileged guest - guest root's mkdir died "Permission
@@ -89,15 +96,39 @@ if [[ "$MODE" == "apply" && "${ILS_ANNEX:-}" == "1" ]]; then
     YDB_UID="$(lxc exec "$ILS_CT" -- awk 'NR==1{print $2}' /proc/self/uid_map)"
     YDB_GID="$(lxc exec "$ILS_CT" -- awk 'NR==1{print $2}' /proc/self/gid_map)"
     chown -R "$YDB_UID:$YDB_GID" /var/lib/ils/ydb
+    # The annex chain below is live-verified end-to-end in a YottaDB r2.04
+    # sandbox rehearsal (Nov 29 2026) with the same release binary:
+    #  - GDE + bare `mupip create` honor $ydb_gbldir and emit exactly the
+    #    seven .dat files with the intended names.
+    #  - journaling does NOT auto-start from the GDE -journal= qualifier
+    #    alone (no .mjl appears on first open): the explicit mupip set loop
+    #    is what arms it. The positional-FILE form (mupip set
+    #    -journal=... FILE) is CLIERR in r2.04; the verified form is
+    #    -region=<R> -journal="enable,nobefore,file=<path>".
+    #  - Idempotency, tested live: GDE `add` errors OBJDUP and mupip
+    #    create errors DBOPNERR once the files exist, so the chain skips
+    #    both when ols/entity.dat is already there; `mupip set -journal`
+    #    is safe to re-run (an existing .mjl is rotated to
+    #    <name>.mjl_<timestamp>, history preserved), so the loop always
+    #    runs and reconciles journal state after any partial landing.
+    #  - Journal files take the <name>.mjl convention (the --check probe
+    #    below greps ols/*.mjl); DEFAULT's journal lives at the data root.
     YDB_PROBE='d=""; for x in /usr/local/lib/yottadb/* /opt/yottadb /opt/yottadb/*; do test -x "$x/ydb" && d="$x" && break; done; test -n "$d" || { echo "ydb installdir not found" >&2; exit 1; }; export ydb_dist="$d" ydb_gbldir=/var/lib/yottadb/ols/ils.gld'
     execute_in_ils "$YDB_PROBE"'
         mkdir -p /var/lib/yottadb/ols && cd /var/lib/yottadb &&
-        "$d/mumps" -run GDE < /tmp/region_layout.gde &&
-        "$d/mupip" create &&
-        for f in /var/lib/yottadb/ydb.dat /var/lib/yottadb/ols/*.dat; do
-            test -e "$f" || { echo "mupip create did not produce $f" >&2; exit 1; }
-            "$d/mupip" set -journal="enable,nobefore,file=${f%.dat}.mjl" "$f" || exit 1
-        done' # TODO-verify: gld at $ydb_gbldir, bare mupip create, journal args
+        if [ ! -e ols/entity.dat ]; then
+            "$d/mumps" -run GDE < /tmp/region_layout.gde &&
+            "$d/mupip" create || exit 1
+        else
+            echo "annex layout already present; reconciling journals only"
+        fi &&
+        for f in ydb.dat ols/entity.dat ols/mesh.dat ols/link.dat ols/zchg.dat ols/circ.dat ols/erm.dat; do
+            test -e "$f" || { echo "annex did not produce $f" >&2; exit 1; }
+        done &&
+        for r in DEFAULT ENTITY MESH LINK ZCHG CIRC ERM; do
+            if [ "$r" = DEFAULT ]; then j=/var/lib/yottadb/ydb.mjl; else j=/var/lib/yottadb/ols/${r,,}.mjl; fi
+            "$d/mupip" set -region="$r" -journal="enable,nobefore,file=$j" || exit 1
+        done'
 fi
 # Check mode probes REALITY regardless of the gate: drift honestly reports
 # "annex not built yet" until Phase 1, and passes from the moment it lands.
