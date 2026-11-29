@@ -5,8 +5,8 @@
 # tooling and verifies the binding stays healthy.
 source "$(dirname "$0")/common.sh"; require_root
 YDB_DEV=$(findmnt -no SOURCE /var/lib/ils/ydb 2>/dev/null || true)
-do_ "clevis-luks installed" dpkg -s clevis-luks >/dev/null
 [[ "$MODE" == "apply" ]] && apt-get install -y clevis-luks clevis-systemd 2>/dev/null || true # TODO-verify package split on 26.04
+do_ "clevis-luks installed" dpkg -s clevis-luks >/dev/null
 if [[ -n "$YDB_DEV" ]]; then
     do_ "clevis binding on ydb device" clevis luks status "$YDB_DEV" >/dev/null
     # End-to-end health: ask clevis to recover WITHOUT unlocking (dry run of the

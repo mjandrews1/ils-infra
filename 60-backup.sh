@@ -11,8 +11,6 @@ TEXTFILE_DIR="/var/lib/prometheus-node-exporter/textfile"
 do_ "restic password file staged, mode 600" \
     lxc exec "$ILS_CT" -- bash -c 'test -f /etc/ils/restic.passwd && [ "$(stat -c %a /etc/ils/restic.passwd)" = "600" ]'
 do_ "storage ssh key staged" lxc exec "$ILS_CT" -- test -f /etc/ils/storage_key
-do_ "restic installed" lxc exec "$ILS_CT" -- restic version
-do_ "backup cron present" lxc exec "$ILS_CT" -- grep -qF "$CRON_LINE" /etc/cron.d/ils-backup
 if [[ "$MODE" == "apply" ]]; then
     lxc exec "$ILS_CT" -- apt-get install -y restic
     lxc exec "$ILS_CT" -- mkdir -p "$TEXTFILE_DIR"
@@ -41,9 +39,10 @@ EOF
     echo "$CRON_LINE" > /tmp/ils-backup.cron
     lxc file push /tmp/ils-backup.cron "$ILS_CT/etc/cron.d/ils-backup"
 fi
+do_ "restic installed" lxc exec "$ILS_CT" -- restic version
+do_ "backup cron present" lxc exec "$ILS_CT" -- grep -qF "$CRON_LINE" /etc/cron.d/ils-backup
 # Scheduled restore drill (weekly, to /tmp inside the container, verify + discard)
 DRILL_LINE="30 3 * * 0 root /usr/local/sbin/ils-restore-drill.sh"
-do_ "restore-drill cron present" lxc exec "$ILS_CT" -- grep -qF "$DRILL_LINE" /etc/cron.d/ils-backup
 if [[ "$MODE" == "apply" ]] && ! lxc exec "$ILS_CT" -- grep -qF "$DRILL_LINE" /etc/cron.d/ils-backup 2>/dev/null; then
     cat > /tmp/ils-restore-drill.sh << 'EOF'
 #!/usr/bin/env bash
@@ -77,4 +76,5 @@ EOF
     lxc exec "$ILS_CT" -- mkdir -p /var/log/ils
     lxc exec "$ILS_CT" -- bash -c "echo '$DRILL_LINE' >> /etc/cron.d/ils-backup"
 fi
+do_ "restore-drill cron present" lxc exec "$ILS_CT" -- grep -qF "$DRILL_LINE" /etc/cron.d/ils-backup
 finish

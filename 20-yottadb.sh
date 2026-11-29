@@ -4,12 +4,12 @@ YDB_INSTALLER="ydbinstall.sh" # TODO-verify: fetch current from docs.yottadb.com
 YDB_VER="r2.04"               # TODO-verify latest r2.x on provisioning day
 ILS_CT="ils"; YDBDIR="/opt/yottadb"
 execute_in_ils() { lxc exec "$ILS_CT" -- bash -c "$*"; }
-do_ "yottadb installed" bash -c "lxc exec ils -- test -x $YDBDIR/ydb"
 if [[ "$MODE" == "apply" ]] && ! lxc exec ils -- test -x "$YDBDIR/ydb" 2>/dev/null; then
     lxc exec "$ILS_CT" -- bash -c "curl -fsSLO https://gitlab.com/YottaDB/DB/YDB/-/raw/master/$YDB_INSTALLER"
     lxc exec "$ILS_CT" -- bash -c "sudo bash ./$YDB_INSTALLER --utf8 --verbose $YDB_VER" \
     | tee /tmp/ydbinstall.log # TODO-verify installer flags
 fi
+do_ "yottadb installed" bash -c "lxc exec ils -- test -x $YDBDIR/ydb"
 # --- region layout: one region per global family, per the schema annex ---
 cat > /tmp/region_layout.gde << 'EOF'
 ! /tmp/region_layout.gde - GDE script: schema-per-region layout

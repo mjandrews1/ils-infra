@@ -45,12 +45,12 @@ do_ "DNS resolves to this node" bash -c 'dig +short A "$0" | grep -q "$(tailscal
 # NOTE: that last check is health, not drift: DDNS propagation lags; alert on
 # sustained mismatch (alertmanager story, Phase 4), don't fail on minutes.
 # --- Caddy with the Porkbun DNS module (DNS-01, port 80 not needed for issuance) ---
-do_ "caddy binary present" caddy version
 if [[ "$MODE" == "apply" ]] && ! command -v caddy >/dev/null; then
     apt-get install -y xcaddy 2>/dev/null || go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest
     xcaddy build --with github.com/caddy-dns/porkbun # TODO-verify module path
     mv caddy /usr/local/bin/ && setcap 'cap_net_bind_service=+ep' /usr/local/bin/caddy
 fi
+do_ "caddy binary present" caddy version
 cat > /tmp/Caddyfile <<EOF
 $DOMAIN {
     tls {
@@ -62,7 +62,6 @@ EOF
 [[ "$MODE" == "apply" ]] && install -m 644 /tmp/Caddyfile /etc/caddy/Caddyfile && systemctl reload caddy 2>/dev/null || true
 do_ "caddy active" systemctl is-active caddy
 # --- fail2ban: caddy jail, default-deny input on WAN, tailnet free ---
-do_ "fail2ban caddy jail" test -f /etc/fail2ban/jail.d/caddy.conf
 if [[ "$MODE" == "apply" ]]; then
     cat > /etc/fail2ban/jail.d/caddy.conf <<'EOF'
 [caddy]
@@ -74,10 +73,11 @@ maxretry = 5
 bantime = 1h
 EOF
 fi
-do_ "ufw WAN allows only 80/443" bash -c 'ufw status | grep -v tailscale0 | grep -E "80|443"'
+do_ "fail2ban caddy jail" test -f /etc/fail2ban/jail.d/caddy.conf
 if [[ "$MODE" == "apply" ]]; then
     ufw allow in on "$IF_WAN" to any port 80 proto tcp comment 'http redirect'
     ufw allow in on "$IF_WAN" to any port 443 proto tcp comment 'https only path'
     ufw --force enable
 fi
+do_ "ufw WAN allows only 80/443" bash -c 'ufw status | grep -v tailscale0 | grep -E "80|443"'
 finish

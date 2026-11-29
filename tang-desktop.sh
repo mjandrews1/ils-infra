@@ -5,9 +5,8 @@
 # not leak unlock material by itself.
 source "$(dirname "$0")/common.sh"; require_root
 TANG_PORT="8060" # NOT 80/443: never on bouncer's public surface
-do_ "tang installed" dpkg -s tang >/dev/null
 [[ "$MODE" == "apply" ]] && apt-get install -y tang || true
-do_ "tang port bound to tailscale only" bash -c 'systemctl cat tangd.socket 2>/dev/null | grep -q "$0"' "$TANG_PORT"
+do_ "tang installed" dpkg -s tang >/dev/null
 if [[ "$MODE" == "apply" ]]; then
     # Bind tangd to port 8060 on the tailscale interface ONLY (TODO-verify
     # socket-override syntax; ufw also gates: allow in on tailscale0 to tangd)
@@ -18,7 +17,8 @@ ListenStream=$(tailscale ip -4):$TANG_PORT
 EOF
     systemctl enable --now tangd.socket
 fi
-do_ "ufw allows tangd only from container" bash -c 'ufw status | grep -q "8060.*ALLOW.*tailscale0"'
+do_ "tang port bound to tailscale only" bash -c 'systemctl cat tangd.socket 2>/dev/null | grep -q "$0"' "$TANG_PORT"
 [[ "$MODE" == "apply" ]] && ufw allow in on tailscale0 to any port "$TANG_PORT" proto tcp comment 'tang for container' || true
+do_ "ufw allows tangd only from container" bash -c 'ufw status | grep -q "8060.*ALLOW.*tailscale0"'
 do_ "tangd answering" curl -sf "http://$(tailscale ip -4):$TANG_PORT/adv" >/dev/null
 finish

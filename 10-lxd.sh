@@ -2,7 +2,6 @@
 source "$(dirname "$0")/common.sh"; require_root
 ILS_CT="ils"
 do_ "lxd initialized" lxc storage list
-do_ "profile 'ils' exists" lxc profile show "$ILS_CT"
 if [[ "$MODE" == "apply" ]] && ! lxc profile show "$ILS_CT" >/dev/null 2>&1; then
     lxc profile create "$ILS_CT"
     cat << 'EOF' | lxc profile edit "$ILS_CT"
@@ -22,15 +21,15 @@ devices:
 EOF
     log "profile created; see 00-preflight note re LUKS for /var/lib/ils/ydb"
 fi
-do_ "container '$ILS_CT' running" bash -c 'lxc list --format csv -c n s | grep -q "^ils,RUNNING"'
+do_ "profile 'ils' exists" lxc profile show "$ILS_CT"
 if [[ "$MODE" == "apply" ]] && ! lxc list -c n | grep -qw "$ILS_CT"; then
     lxc launch ubuntu:26.04 "$ILS_CT" --profile default --profile "$ILS_CT"
 fi
+do_ "container '$ILS_CT' running" bash -c 'lxc list --format csv -c n s | grep -q "^ils,RUNNING"'
 # Boot-decryption ordering: if the LUKS data device is slow/unavailable at boot
 # (clevis stall, Tang down, typo'd passphrase), the node must NOT start a
 # half-alive ils container against a missing ydbdisk. Order lxd after the mount.
 D=/etc/systemd/system/lxd.service.d
-do_ "lxd mounts-after-ydb drop-in" test -f "$D/ils-ydb-order.conf"
 # LAYERING (explicit): LUKS + clevis live on the HOST block device
 # (/dev/mapper/... -> host /var/lib/ils/ydb). The guest's /var/lib/yottadb is
 # this host path via disk passthrough - the guest NEVER sees cryptsetup/LUKS.
@@ -46,4 +45,5 @@ Requires=var-lib-ils-ydb.mount
 EOF
     systemctl daemon-reload
 fi
+do_ "lxd mounts-after-ydb drop-in" test -f "$D/ils-ydb-order.conf"
 finish

@@ -16,8 +16,8 @@ ILS_CT="ils"
 # decision down with its reason, retire this script's build step, and move
 # the probe words to Python - do not half-patch both.
 PFORTH_BIN=/opt/pforth/build/pforth_standalone
-do_ "repo cloned" lxc exec "$ILS_CT" -- test -d /opt/meshgraph-ils
 [[ "$MODE" == "apply" ]] && lxc exec "$ILS_CT" -- git clone https://github.com/mjandrews1/meshgraph-ils.git /opt/meshgraph-ils 2>/dev/null || true
+do_ "repo cloned" lxc exec "$ILS_CT" -- test -d /opt/meshgraph-ils
 if [[ "$MODE" == "apply" ]]; then
     # pForth clone + build: bindings live at ils/probes/pforth_custom.c
     lxc exec "$ILS_CT" -- bash -c "cd /opt/meshgraph-ils && ./ils/probes/build_pforth.sh" # TODO: that script is a Phase-1 artifact
