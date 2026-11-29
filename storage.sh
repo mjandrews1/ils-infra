@@ -4,6 +4,12 @@
 # step, like all secrets: container's SSH public key goes into
 # /srv/ils-restic/.ssh/authorized_keys by hand (below, marked MANUAL).
 source "$(dirname "$0")/common.sh"; require_root
+# Host guard (found live Nov 29 2026): a buffered-paste session executed
+# this script on the CONTAINER - it created a phantom ils user, installed
+# restic, and made /srv/ils-restic there before the loud FAIL stopped it
+# (pre-trap it would have sailed on into the sshd Match block and a ufw
+# enable on the wrong host). Node-specific scripts refuse wrong hosts.
+[[ "$(hostname -s)" == "storage" ]] || { log "storage.sh is for storage only (this host: $(hostname -s)); refusing"; exit 3; }
 TGT=/srv/ils-restic
 # --- user: dedicated, no shell, no password login ever ---
 [[ "$MODE" == "apply" ]] && { id ils >/dev/null 2>&1 || useradd -r -m -d "$TGT" -s /usr/sbin/nologin ils; }
@@ -17,9 +23,10 @@ do_ "target dir exists" test -d "$TGT"
 # on container, inside the guest: ssh-keygen -t ed25519 -f /etc/ils/storage_key -N ''
 # pull to container host: sudo lxc file pull ils/etc/ils/storage_key.pub /tmp/
 #   NB: lxc file pull preserves the guest file mode (root 600 under umask 077),
-#   so chown it to yourself before scp.
-# copy over: scp /tmp/storage_key.pub storage:~   (as mark@storage; root ssh
-#   is disabled on storage, found live Nov 29 2026)
+#   so chown it to yourself before scp. NB2: snap-confined lxc file pull
+#   cannot write to host /tmp (found live Nov 29 2026) - pull into a home dir.
+# copy over: scp /home/mark/storage_key.pub storage:~   (as mark@storage; root
+#   ssh is disabled on storage, found live Nov 29 2026)
 # then on storage:
 #   sudo install -m 600 -o ils -g ils /home/mark/storage_key.pub $TGT/.ssh/authorized_keys
 do_ "authorized_keys present with mode 600" \
