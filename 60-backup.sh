@@ -5,12 +5,14 @@ CRON_LINE="30 2 * * * root /usr/local/sbin/ils-backup.sh"
 TEXTFILE_DIR="/var/lib/prometheus-node-exporter/textfile"
 # GATE (decision Nov 29 2026): the backup + restore-drill crons stay UNARMED
 # until the Phase 1 GDE schema annex exists (regions ENTITY/MESH/LINK/ZCHG/
-# CIRC/ERM, files under /opt/yottadb/ols). Armed crons would only fail at
-# 02:30: ils-backup.sh still carries mupip TODO-verify placeholders and
-# $ydb_dist is unset, so set -e bails before emitting any textfile metrics.
-# Marker: entity.dat. Sweeps SAY "gated", they never silently skip; when the
-# annex lands, the next apply run arms both crons (grep-guarded, no dupes).
-schema_annex_ready() { lxc exec "$ILS_CT" -- test -f /opt/yottadb/ols/entity.dat 2>/dev/null; }
+# CIRC/ERM, files under /var/lib/yottadb/ols - the LUKS data root; the
+# installdir is /usr/local/lib/yottadb/<ver>, /opt/yottadb never existed).
+# Armed crons would only fail at 02:30: ils-backup.sh still carries mupip
+# TODO-verify placeholders and $ydb_dist is unset, so set -e bails before
+# emitting any textfile metrics. Marker: entity.dat. Sweeps SAY "gated",
+# they never silently skip; when the annex lands, the next apply run arms
+# both crons (grep-guarded, no dupes).
+schema_annex_ready() { lxc exec "$ILS_CT" -- test -f /var/lib/yottadb/ols/entity.dat 2>/dev/null; }
 # --- secrets pre-staged before any backup can exist (belt-and-suspenders,
 # Nov 27 2026: the alert rules in the code drafts (BackupAge,
 # ResticSnapshotAge, RestoreDrillFailed) are "silent failure would be
@@ -55,7 +57,7 @@ do_ "restic installed" lxc exec "$ILS_CT" -- restic version
 if schema_annex_ready; then
     do_ "backup cron present" lxc exec "$ILS_CT" -- grep -qF "$CRON_LINE" /etc/cron.d/ils-backup
 else
-    drift "backup cron gated until Phase 1 schema annex (/opt/yottadb/ols/entity.dat absent)"
+    drift "backup cron gated until Phase 1 schema annex (/var/lib/yottadb/ols/entity.dat absent)"
 fi
 # Scheduled restore drill (weekly, to /tmp inside the container, verify + discard)
 DRILL_LINE="30 3 * * 0 root /usr/local/sbin/ils-restore-drill.sh"
@@ -83,7 +85,7 @@ snap=$(restic snapshots --json latest | jq -r '.[0].short_id')
 echo "drilling snapshot $snap"
 restic restore "$snap" --target "$SCRATCH"
 # Integrity: restic checked the ciphertext; now YottaDB checks the data files.
-ydb_dir="$SCRATCH/opt/yottadb"; ydb_dist=/opt/yottadb  # restored layout
+ydb_dir="$SCRATCH/var/lib/yottadb"; ydb_dist=$(dirname "$(readlink -f "$(command -v mumps)")")  # restored layout + installdir via symlinks
 $ydb_dist/mupip integ -file "$ydb_dir/ols/entity.dat" # TODO-verify mupip integ args
 keysum=$($ydb_dist/mupip integ -fast 2>&1 | tail -3)
 # Comparison: restored global count must equal live count for the drilled family.
@@ -101,6 +103,6 @@ fi
 if schema_annex_ready; then
     do_ "restore-drill cron present" lxc exec "$ILS_CT" -- grep -qF "$DRILL_LINE" /etc/cron.d/ils-backup
 else
-    drift "restore-drill cron gated until Phase 1 schema annex (/opt/yottadb/ols/entity.dat absent)"
+    drift "restore-drill cron gated until Phase 1 schema annex (/var/lib/yottadb/ols/entity.dat absent)"
 fi
 finish
