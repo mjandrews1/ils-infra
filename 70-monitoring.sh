@@ -7,7 +7,10 @@ TEXTFILE_DIR="/var/lib/prometheus-node-exporter/textfile"
 if [[ "$MODE" == "apply" ]]; then
     lxc exec "$ILS_CT" -- apt-get install -y prometheus-node-exporter
     lxc exec "$ILS_CT" -- mkdir -p "$TEXTFILE_DIR"
-    lxc exec "$ILS_CT" -- bash -c "printf '%s\\n' '[Service]' 'ExecStart=' 'ExecStart=/usr/bin/prometheus-node-exporter --collector.textfile.directory=$TEXTFILE_DIR' > /etc/systemd/system/prometheus-node-exporter.service.d/textfile.conf" || true
+    # The drop-in directory does not exist until created (found live Nov 29
+    # 2026: the bare redirect failed with "textfile.conf: No such file or
+    # directory" and node_exporter kept its default textfile directory).
+    lxc exec "$ILS_CT" -- bash -c "mkdir -p /etc/systemd/system/prometheus-node-exporter.service.d && printf '%s\\n' '[Service]' 'ExecStart=' 'ExecStart=/usr/bin/prometheus-node-exporter --collector.textfile.directory=$TEXTFILE_DIR' > /etc/systemd/system/prometheus-node-exporter.service.d/textfile.conf" || true
     lxc exec "$ILS_CT" -- systemctl daemon-reload
     lxc exec "$ILS_CT" -- systemctl restart prometheus-node-exporter
 fi
