@@ -129,15 +129,66 @@ do_ "probe cron present" lxc exec "$ILS_CT" -- grep -q "ils-watch.sh" /etc/cron.
 do_ "probe wrapper present" lxc exec "$ILS_CT" -- test -x /usr/local/sbin/ils-watch.sh
 do_ "watch.4th probe file present" lxc exec "$ILS_CT" -- test -f /opt/meshgraph-ils/ils/probes/watch.4th
 do_ "probe metrics file present" lxc exec "$ILS_CT" -- test -s "$TEXTFILE_DIR/ils_watch.prom"
-# Perf evidence cron (belt-and-suspenders, Nov 27 2026): the code drafts
-# schedule the weekly bench "via the existing 60-style cron pattern" but no
-# infra script installed it - the PerfBandRed alert had no producer.
-# Weekly, Sunday 04:30 UTC: after backup, before index-cache drift matters.
+# --- perf bench (weekly band comparison; run_bench.py lives in the app
+# repo at ils/perf/, meshgraph-ils) ---
+# The Nov 27 cron line invoked the repo script DIRECTLY - two
+# known-defect classes at once (perf slice, Nov 29 2026): fresh guest
+# clones carry no exec bit on run_bench.py (connector/git land 100644;
+# the build_pforth lesson), and the line set no ydb_dist/ydb_gbldir
+# (the watch.4th lesson: probes never set their own env). The logic
+# therefore lives in the wrapper below (the established ils-watch.sh /
+# ils-backup.sh pattern). run_bench.py owns ils_perf.prom including
+# its freshness stamp on BOTH its success and handled-failure paths;
+# the wrapper only writes a fallback block when python cannot run at
+# all, so a broken venv is PerfRunFailed, not PerfStale.
 if [[ "$MODE" == "apply" ]]; then
-    printf '%s\n' "30 4 * * 0 root /opt/meshgraph-ils/ils/perf/run_bench.py >> /var/log/ils/perf.log 2>&1" \
-        | lxc exec "$ILS_CT" -- tee /etc/cron.d/ils-perf >/dev/null
+    cat > /tmp/ils-perf.sh << 'EOF'
+#!/usr/bin/env bash
+# ils-perf.sh - weekly perf-bench wrapper (/etc/cron.d/ils-perf, Sun
+# 04:30 UTC). Staged by 70-monitoring.sh apply. The cron line invokes
+# THIS wrapper, never the repo script directly.
+set -u
+TEXTFILE=/var/lib/prometheus-node-exporter/textfile
+OUT="$TEXTFILE/ils_perf.prom"
+VENV_PY=/opt/meshgraph-ils/.venv/bin/python
+BENCH=/opt/meshgraph-ils/ils/perf/run_bench.py
+mkdir -p "$TEXTFILE"
+# Installdir by known-paths probe (NOT command -v/readlink chains,
+# unreliable under lxc exec - found live Nov 29 2026).
+d=""
+for x in /usr/local/lib/yottadb/* /opt/yottadb /opt/yottadb/*; do
+    test -x "$x/ydb" && d="$x" && break
+done
+fallback() {
+    printf '# HELP meshgraph_perf_run_success 1 when the weekly perf bench ran to completion.\n# TYPE meshgraph_perf_run_success gauge\nmeshgraph_perf_run_success 0\n' > "$OUT.tmp"
+    printf '# HELP meshgraph_perf_run_ts Unix seconds of the last perf bench run.\n# TYPE meshgraph_perf_run_ts gauge\nmeshgraph_perf_run_ts %s\n' "$(date +%s)" >> "$OUT.tmp"
+    mv "$OUT.tmp" "$OUT"
+}
+if [ -z "$d" ] || [ ! -x "$VENV_PY" ] || [ ! -f "$BENCH" ]; then
+    fallback
+    exit 0
 fi
-do_ "perf bench cron present" lxc exec "$ILS_CT" -- grep -q "run_bench.py" /etc/cron.d/ils-perf
+# run_bench.py handles its own expected failures and exits 0 with
+# run_success 0 in the file; a NONZERO exit means the process itself
+# died - the fallback block replaces whatever partial state exists.
+if ! ydb_dist="$d" ydb_gbldir=/var/lib/yottadb/ols/ils.gld "$VENV_PY" "$BENCH"; then
+    fallback
+fi
+exit 0
+EOF
+    lxc file push /tmp/ils-perf.sh "$ILS_CT/usr/local/sbin/ils-perf.sh"
+    lxc exec "$ILS_CT" -- chmod +x /usr/local/sbin/ils-perf.sh
+    printf '%s\n' "30 4 * * 0 root /usr/local/sbin/ils-perf.sh >> /var/log/ils/perf.log 2>&1" \
+        | lxc exec "$ILS_CT" -- tee /etc/cron.d/ils-perf >/dev/null
+    # Immediate evidence: run the wrapper now instead of waiting for
+    # next Sunday 04:30 UTC (stdout = the human band table).
+    lxc exec "$ILS_CT" -- /usr/local/sbin/ils-perf.sh
+fi
+do_ "perf cron present" lxc exec "$ILS_CT" -- grep -q "ils-perf.sh" /etc/cron.d/ils-perf
+do_ "perf wrapper present" lxc exec "$ILS_CT" -- test -x /usr/local/sbin/ils-perf.sh
+do_ "perf bench script present (app repo)" lxc exec "$ILS_CT" -- test -f /opt/meshgraph-ils/ils/perf/run_bench.py
+do_ "perf model file present (app repo)" lxc exec "$ILS_CT" -- test -f /opt/meshgraph-ils/ils/perf/perf_model.json
+do_ "perf metrics file present" lxc exec "$ILS_CT" -- test -s "$TEXTFILE_DIR/ils_perf.prom"
 # Sync daemon unit is an APP-layer artifact (meshgraph-ils repo, Phase 1);
 # deployed and active since the sync-daemon slice. Kept as a sweep check
 # so the fleet sweep still SAYS when it is missing rather than never

@@ -108,8 +108,10 @@ EOF
 # the honest state of its producer in a comment. NTP rules went live
 # with the 73-timed.sh slice (Nov 29 2026): the emitters now produce
 # meshgraph_ntp_offset_ms / meshgraph_ntp_synced / meshgraph_ntp_probe_ts
-# on every observed host. PerfBandRed is still absent (run_bench.py
-# does not exist yet).
+# on every observed host. Perf rules went live with the perf slice
+# (Nov 29 2026): run_bench.py (meshgraph-ils ils/perf/) produces
+# meshgraph_perf_red / meshgraph_perf_run_success / meshgraph_perf_run_ts
+# weekly (Sunday 04:30 UTC via the ils-perf.sh wrapper).
 groups:
   - name: ils-pipeline
     rules:
@@ -210,6 +212,33 @@ groups:
           severity: warning
         annotations:
           summary: "NTP emitter not run for {{ $value }}s (dead timer?)"
+      # Perf (run_bench.py producer, perf slice Nov 29 2026): weekly
+      # Sunday 04:30 UTC band comparison vs the HUMAN-revised
+      # perf_model.json. "3 consecutive REDs = a human re-baselines"
+      # is a human process, NOT an alert - this rule is the visibility.
+      - alert: PerfBandRed
+        expr: meshgraph_perf_red > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} perf band(s) RED on the last weekly bench"
+      - alert: PerfRunFailed
+        expr: meshgraph_perf_run_success == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "perf bench failed to complete"
+      # Weekly cadence: 8 days = the Sunday slot plus one day of grace
+      # for a down node (timer-death class, the watch.4th lesson).
+      - alert: PerfStale
+        expr: time() - meshgraph_perf_run_ts > 691200
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "perf bench has not run for {{ $value }}s (dead cron?)"
 EOF
     cat > "$AETC/alertmanager.yml" << 'EOF'
 # Phase 1: alert VISIBILITY only. Nobody is paged - real routing
@@ -409,6 +438,16 @@ EOF
       "fieldConfig": {"defaults": {"custom": {"drawStyle": "line", "fillOpacity": 10, "lineWidth": 1}, "color": {"mode": "palette-classic"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 50}]}}, "overrides": []},
       "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "single"}},
       "targets": [{"refId": "A", "expr": "meshgraph_ntp_offset_ms", "legendFormat": "{{instance}}"}]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Perf band p95 (us)",
+      "datasource": {"type": "prometheus", "uid": "ils-prometheus"},
+      "gridPos": {"h": 5, "w": 24, "x": 0, "y": 18},
+      "fieldConfig": {"defaults": {"custom": {"drawStyle": "line", "fillOpacity": 10, "lineWidth": 1}, "color": {"mode": "palette-classic"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "single"}},
+      "targets": [{"refId": "A", "expr": "meshgraph_perf_p95_us", "legendFormat": "{{band}}"}]
     }
   ]
 }
