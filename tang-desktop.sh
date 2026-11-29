@@ -8,14 +8,16 @@ TANG_PORT="8060" # NOT 80/443: never on bouncer's public surface
 [[ "$MODE" == "apply" ]] && apt-get install -y tang || true
 do_ "tang installed" dpkg -s tang >/dev/null
 if [[ "$MODE" == "apply" ]]; then
-    # Bind tangd to port 8060 on the tailscale interface ONLY (TODO-verify
-    # socket-override syntax; ufw also gates: allow in on tailscale0 to tangd)
-    systemctl edit tangd.socket --force <<EOF
-[Socket]
-ListenStream=
-ListenStream=$(tailscale ip -4):$TANG_PORT
-EOF
+    # Bind tangd to port 8060 on the tailscale interface ONLY (ufw also
+    # gates: allow in on tailscale0 to tangd). Direct drop-in, NOT
+    # systemctl edit: that spawns an editor and cannot run non-interactively
+    # (TODO-verify resolved: found live on desktop, Nov 29 2026).
+    mkdir -p /etc/systemd/system/tangd.socket.d
+    printf '%s\n' '[Socket]' 'ListenStream=' "ListenStream=$(tailscale ip -4):$TANG_PORT" \
+        > /etc/systemd/system/tangd.socket.d/tailscale-only.conf
+    systemctl daemon-reload
     systemctl enable --now tangd.socket
+    systemctl restart tangd.socket
 fi
 do_ "tang port bound to tailscale only" bash -c 'systemctl cat tangd.socket 2>/dev/null | grep -q "$0"' "$TANG_PORT"
 [[ "$MODE" == "apply" ]] && ufw allow in on tailscale0 to any port "$TANG_PORT" proto tcp comment 'tang for container' || true
