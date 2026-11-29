@@ -10,22 +10,47 @@ if [[ "$MODE" == "apply" ]]; then
     lxc exec "$ILS_CT" -- ufw --force enable
 fi
 do_ "ufw active" bash -c 'lxc exec ils -- ufw status | grep -q "Status: active"'
-# --- chrony: as-of timestamps are binding design elements ---
-[[ "$MODE" == "apply" ]] && lxc exec "$ILS_CT" -- bash -c 'apt-get install -y chrony && systemctl enable --now chrony'
-do_ "chrony active" bash -c 'for i in 1 2 3 4 5; do lxc exec "$0" -- systemctl is-active chrony >/dev/null 2>&1 && exit 0; sleep 2; done; exit 1' "$ILS_CT" # retry: a still-settling guest says inactive (found live Nov 29 2026)
-# --- memlock limits for both engines ---
+# --- time sync: LXD guests share the host clock. chrony inside an
+# unprivileged guest NEVER starts: chrony.service ships
+# ConditionCapability=CAP_SYS_TIME ("start condition unmet", found live
+# Nov 29 2026). Binding as-of timestamps are therefore guaranteed at HOST
+# level: an NTP service must be active and synchronized on THIS node, and
+# the guest clock is checked to track the host clock. The chrony package
+# left installed in the guest is harmless (the condition keeps it dead).
+if [[ "$MODE" == "apply" ]]; then
+    systemctl is-active chrony >/dev/null 2>&1 || systemctl is-active systemd-timesyncd >/dev/null 2>&1 \
+        || apt-get install -y chrony
+    systemctl enable --now chrony 2>/dev/null || true
+    systemctl enable --now systemd-timesyncd 2>/dev/null || true
+fi
+do_ "host time-sync service active" bash -c 'systemctl is-active chrony >/dev/null 2>&1 || systemctl is-active systemd-timesyncd >/dev/null 2>&1'
+do_ "host clock NTP-synchronized" bash -c 'for i in 1 2 3 4 5 6 7 8; do timedatectl show -p NTPSynchronized 2>/dev/null | grep -q yes && exit 0; sleep 5; done; exit 1'
+do_ "guest clock within 3s of host" bash -c 'h=$(date +%s); g=$(lxc exec ils -- date +%s); (( g >= h - 3 && g <= h + 3 ))'
+# --- memlock limits for both engines (idempotent: grep before append) ---
 LIMITS="/etc/security/limits.conf"
 if [[ "$MODE" == "apply" ]]; then
     for u in ils ils-ydb; do
-        printf '%s soft memlock unlimited\n%s hard memlock unlimited\n' "$u" "$u" \
+        lxc exec "$ILS_CT" -- grep -qE "^$u[[:space:]]+(soft|hard)[[:space:]]+memlock" "$LIMITS" 2>/dev/null || \
+            printf '%s soft memlock unlimited\n%s hard memlock unlimited\n' "$u" "$u" \
             | lxc exec "$ILS_CT" -- tee -a "$LIMITS" >/dev/null
     done
 fi
 do_ "memlock unlimited for ils+ydb users" \
     bash -c 'lxc exec ils -- grep -q "memlock unlimited" /etc/security/limits.conf'
-# --- unattended-upgrades + auditd on the ydb dir ---
-[[ "$MODE" == "apply" ]] && lxc exec "$ILS_CT" -- bash -c 'apt-get install -y unattended-upgrades auditd'
+# --- unattended-upgrades in the guest ---
+[[ "$MODE" == "apply" ]] && lxc exec "$ILS_CT" -- bash -c 'apt-get install -y unattended-upgrades'
 do_ "unattended-upgrades active" lxc exec "$ILS_CT" -- systemctl is-active unattended-upgrades
-[[ "$MODE" == "apply" ]] && lxc exec "$ILS_CT" -- bash -c 'auditctl -w /var/lib/yottadb -p r -k ils_ydb_access || true' # TODO-verify persistence rule file
-do_ "auditd rule on ydb dir" lxc exec "$ILS_CT" -- ausearch -k ils_ydb_access >/dev/null 2>&1
+# --- auditd on the HOST, not the guest: an unprivileged LXD guest cannot run
+# auditd (no CAP_AUDIT_*), and guest file access traverses the host VFS via
+# the ydbdisk passthrough, so a host watch on /var/lib/ils/ydb sees all guest
+# access. Rules persist in /etc/audit/rules.d (auditctl -w alone is volatile
+# across reboots; resolves the old TODO-verify).
+if [[ "$MODE" == "apply" ]]; then
+    apt-get install -y auditd
+    systemctl enable --now auditd
+    printf '%s\n' '-w /var/lib/ils/ydb -p r -k ils_ydb_access' > /etc/audit/rules.d/ils.rules
+    augenrules --load
+fi
+do_ "auditd active (host)" systemctl is-active auditd
+do_ "auditd rule on ydb dir" bash -c 'auditctl -l | grep -q ils_ydb_access'
 finish
