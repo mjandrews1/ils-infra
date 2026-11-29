@@ -39,6 +39,34 @@ EOF
     echo "$CRON_LINE" > /tmp/ils-backup.cron
     lxc file push /tmp/ils-backup.cron "$ILS_CT/etc/cron.d/ils-backup"
 fi
+# --- guest-side tailnet reachability for restic's sftp backend ---
+# The guest has no tailscale/MagicDNS, so the bare name "storage" does not
+# resolve inside it (found live Nov 29 2026: restic init failed with
+# "Could not resolve hostname storage"). The container HOST resolves it;
+# pin the address into the guest /etc/hosts, and pin root's ssh identity:
+# restic shells out to ssh as the cron user (root), which has no default
+# keys, no config, and would otherwise prompt on host keys at 02:30.
+# Guest traffic rides the host NAT out over tailscale0.
+if [[ "$MODE" == "apply" ]]; then
+    STORAGE_IP=$(getent ahostsv4 storage | awk '{print $1; exit}')
+    [[ -n "$STORAGE_IP" ]] || { log "FATAL: container host cannot resolve 'storage' - is tailscale up?"; exit 1; }
+    lxc exec "$ILS_CT" -- sed -i '/ storage$/d' /etc/hosts
+    printf '%s storage\n' "$STORAGE_IP" | lxc exec "$ILS_CT" -- tee -a /etc/hosts >/dev/null
+    lxc exec "$ILS_CT" -- mkdir -p /root/.ssh
+    cat > /tmp/root-ssh-config << 'EOF'
+Host storage
+    HostName storage
+    User ils
+    IdentityFile /etc/ils/storage_key
+    IdentitiesOnly yes
+    StrictHostKeyChecking accept-new
+    BatchMode yes
+EOF
+    lxc file push /tmp/root-ssh-config "$ILS_CT/root/.ssh/config"
+    lxc exec "$ILS_CT" -- chmod 600 /root/.ssh/config
+fi
+do_ "storage resolvable from guest" lxc exec "$ILS_CT" -- getent hosts storage
+do_ "guest root ssh config pins storage identity" lxc exec "$ILS_CT" -- grep -q "IdentityFile /etc/ils/storage_key" /root/.ssh/config
 do_ "restic installed" lxc exec "$ILS_CT" -- restic version
 do_ "backup cron present" lxc exec "$ILS_CT" -- grep -qF "$CRON_LINE" /etc/cron.d/ils-backup
 # Scheduled restore drill (weekly, to /tmp inside the container, verify + discard)
@@ -67,7 +95,7 @@ ydb_dir="$SCRATCH/opt/yottadb"; ydb_dist=/opt/yottadb  # restored layout
 $ydb_dist/mupip integ -file "$ydb_dir/ols/entity.dat" # TODO-verify mupip integ args
 keysum=$($ydb_dist/mupip integ -fast 2>&1 | tail -3)
 # Comparison: restored global count must equal live count for the drilled family.
-live=$(lxc-host-helper 'mumps -direct: write $order(^entity(""),-1)') # TODO: call via host mumps or FFI probe
+live=$(lxc-host-helper 'mumps -direct: write $order(${entity(""),-1)') # TODO: call via host mumps or FFI probe
 echo "verify: $keysum"; echo "live=$live"
 echo "drill OK $(date -Is) snap=$snap" >> /var/log/ils/restore-drill.log
 EOF
