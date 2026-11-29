@@ -25,7 +25,8 @@ fi
 if [[ -n "$ydb_dev" ]]; then
     slots=$(cryptsetup luksDump "$ydb_dev" 2>/dev/null | grep -cE '^\s*[0-9]+: luks2')
     [[ $slots -ge 2 ]] && ok "keyslots >= 2 (${slots})" || drift "keyslots ${slots} < 2 (add second passphrase)"
-    if clevis luks status "$ydb_dev" >/dev/null 2>&1; then ok "clevis binding present (Tang unlock)"
+    luks_dev=$(awk -v m="$(basename "$ydb_dev")" '$1==m{print $2}' /etc/crypttab 2>/dev/null)
+    if [[ -n "$luks_dev" ]] && clevis luks list -d "$luks_dev" 2>/dev/null | grep -q tang; then ok "clevis binding present (Tang unlock)"
     else drift "no clevis binding - manual 'clevis-luks bind' at disk setup (or intentional)"; fi
 fi
 finish

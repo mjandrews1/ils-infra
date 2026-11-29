@@ -24,7 +24,7 @@ if [[ "$MODE" == "check" ]]; then
         # luksDump indents keyslot lines; match optional leading whitespace
         # (bare ^[0-9] matched nothing -> false "keyslots < 2"; found live Nov 26 2026)
         [[ $(cryptsetup luksDump "$PART" | grep -cE '^\s*[0-9]+: luks2') -ge 2 ]] && ok "keyslots >= 2" || drift "keyslots < 2"
-        clevis luks status "$PART" >/dev/null 2>&1 && ok "clevis bound" || drift "clevis not bound"
+        clevis luks list -d "$PART" 2>/dev/null | grep -q tang && ok "clevis bound" || drift "clevis not bound"
         grep -q "^$MAP" /etc/crypttab && ok "crypttab entry" || drift "no crypttab entry"
         grep -q "$MOUNT" /etc/fstab && ok "fstab entry" || drift "no fstab entry"
     else
