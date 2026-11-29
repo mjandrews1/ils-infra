@@ -14,14 +14,23 @@ do_ "restic installed" command -v restic
 [[ "$MODE" == "apply" ]] && { mkdir -p "$TGT/.ssh"; chown -R ils:ils "$TGT"; chmod 700 "$TGT" "$TGT/.ssh"; }
 do_ "target dir exists" test -d "$TGT"
 # --- key auth: MANUAL step (identity of the key is a secret-adjacent decision) ---
-# on container: ssh-keygen -t ed25519 -f /etc/ils/storage_key -N ''
-# then: cat /etc/ils/storage_key.pub | ssh root@storage "install -m 600 -o ils -g ils /dev/stdin $TGT/.ssh/authorized_keys"
+# on container, inside the guest: ssh-keygen -t ed25519 -f /etc/ils/storage_key -N ''
+# pull to container host: sudo lxc file pull ils/etc/ils/storage_key.pub /tmp/
+#   NB: lxc file pull preserves the guest file mode (root 600 under umask 077),
+#   so chown it to yourself before scp.
+# copy over: scp /tmp/storage_key.pub storage:~   (as mark@storage; root ssh
+#   is disabled on storage, found live Nov 29 2026)
+# then on storage:
+#   sudo install -m 600 -o ils -g ils /home/mark/storage_key.pub $TGT/.ssh/authorized_keys
 do_ "authorized_keys present with mode 600" \
     bash -c 'test -f "$0"/.ssh/authorized_keys && stat -c "%a" "$0"/.ssh/authorized_keys | grep -qx 600' "$TGT"
 # End-to-end sftp from container is verified ON container (60-backup.sh first
 # run); this script cannot test it from storage itself.
 log "MANUAL follow-up: verify end-to-end from container once the key is staged (sftp -o BatchMode=yes -i /etc/ils/storage_key ils@storage)"
 # --- firewall: ssh only from the tailnet, never WAN (storage has no public face) ---
+# ufw is absent from the minimized storage image ("ufw: command not found"
+# at this line, found live Nov 29 2026) - install before configuring.
+[[ "$MODE" == "apply" ]] && apt-get install -y ufw
 [[ "$MODE" == "apply" ]] && { ufw allow in on tailscale0 to any port 22 proto tcp comment 'restic/ssh from fleet only'; ufw --force enable; }
 do_ "ufw active on storage" ufw status | grep -q "Status: active"
 # --- restic repo init: deliberate non-action ---
