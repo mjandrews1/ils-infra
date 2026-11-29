@@ -10,9 +10,8 @@ description: meshgraph ils (yotta + tarantool co-located, FFI path)
 config:
   limits.memory: 28GB  # leave 4GB for host/m1-build (was limits.mem; not an LXD key)
   security.nesting: "true"  # required for LUKS-less overlay + ufw inside
-  raw.lxc: |
-    lxc.prlimit.nofile=1048576
-    lxc.prlimit.memlock=unlimited  # mlock for yotta db + tarantool memtx (limits.mem.lock is not an LXD key; found live Nov 29 2026)
+  limits.kernel.nofile: 1048576      # modern LXD rejects raw.lxc lxc.prlimit.* (found live Nov 29 2026)
+  limits.kernel.memlock: unlimited  # mlock for yotta db + tarantool memtx
 devices:
   ydbdisk:
     type: disk
