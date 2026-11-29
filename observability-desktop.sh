@@ -66,18 +66,29 @@ do_ "alertmanager binary present, pinned v$AVERSION" bash -c '[[ -x "$1/alertman
 # --- configs (rewritten every apply; cheap, idempotent-by-overwrite) ---
 if [[ "$MODE" == "apply" ]]; then
     mkdir -p "$ETC" "$AETC"
-    cat > "$ETC/prometheus.yml" << 'EOF'
+    # UNQUOTED heredoc on purpose: ${TIP} renders into the self-scrape and
+    # alertmanager targets (127.0.1.1 note in the body).
+    cat > "$ETC/prometheus.yml" << EOF
 # ILS fleet scrape config (Phase 0.5): MagicDNS names over tailscale0.
 # dailydriver deliberately absent (workstation, not infrastructure).
 # container:9101 is the LXD proxy to the ils guest exporter
 # (70-monitoring.sh); the host exporters come from 72-nodeexporter.sh.
+# SELF-REFERENCES USE THE RENDERED TAILNET IP, NOT THE NAME: on desktop
+# itself the name "desktop" resolves to 127.0.1.1 (the Ubuntu /etc/hosts
+# hostname convention; files-first NSS beats MagicDNS locally), so
+# desktop:9090 and desktop:9093 would dial a loopback the tailnet-bound
+# listeners never answer (found live Nov 29 2026: self-scrape down with
+# "dial tcp 127.0.1.1:9090: connect: connection refused"). desktop:9100
+# in node-exporters resolves the same way but WORKS because
+# node_exporter binds all interfaces. OTHER nodes resolving "desktop"
+# get the MagicDNS tailnet IP and are unaffected.
 global:
   scrape_interval: 30s
   evaluation_interval: 30s
 alerting:
   alertmanagers:
     - static_configs:
-        - targets: ['desktop:9093']
+        - targets: ['${TIP}:9093']
 rule_files:
   - /etc/prometheus/ils-alerts.yml
 scrape_configs:
@@ -89,7 +100,7 @@ scrape_configs:
       - targets: ['container:9101']
   - job_name: prometheus
     static_configs:
-      - targets: ['desktop:9090']
+      - targets: ['${TIP}:9090']
 EOF
     cat > "$ETC/ils-alerts.yml" << 'EOF'
 # ILS Phase 1 alert rules. Series-name discipline (the run_bench.py
@@ -231,10 +242,13 @@ fi
 do_ "prometheus active" systemctl is-active prometheus
 do_ "prometheus config valid (promtool check config, rules included)" "$PDIR/promtool" check config "$ETC/prometheus.yml"
 do_ "alert rules valid (promtool check rules)" "$PDIR/promtool" check rules "$ETC/ils-alerts.yml"
-do_ "prometheus API answers on tailnet" bash -c 'curl -fsS -o /dev/null "http://$0:9090/api/v1/status/config"' "$TIP"
+# Retry loop: systemctl restart returns before the listener binds (the
+# first live apply failed the API check in the same second as the
+# restart, found Nov 29 2026); up to 15 s of retries in apply AND check.
+do_ "prometheus API answers on tailnet" bash -c 'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do curl -fsS -o /dev/null "http://$0:9090/api/v1/status/config" && exit 0; sleep 1; done; exit 1' "$TIP"
 do_ "alertmanager config valid (amtool check-config)" "$ADIR/amtool" check-config "$AETC/alertmanager.yml"
 do_ "alertmanager active" systemctl is-active alertmanager
-do_ "alertmanager UI answers on tailnet" bash -c 'curl -fsS -o /dev/null "http://$0:9093/"' "$TIP"
+do_ "alertmanager UI answers on tailnet" bash -c 'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do curl -fsS -o /dev/null "http://$0:9093/" && exit 0; sleep 1; done; exit 1' "$TIP"
 # --- Grafana (official apt repo, OSS package) ---
 if [[ "$MODE" == "apply" ]]; then
     if ! file_contains /etc/apt/sources.list.d/grafana.list "apt.grafana.com"; then
@@ -266,14 +280,18 @@ do_ "grafana bound to tailnet address" file_contains "$S/ils-tailnet.conf" "GF_S
 # provisioning YAML in the infra repo, never a hand-clicked UI setting.)
 if [[ "$MODE" == "apply" ]]; then
     mkdir -p "$PROV/datasources" "$PROV/dashboards" /var/lib/grafana/dashboards
-    cat > "$PROV/datasources/ils.yml" << 'EOF'
+    # UNQUOTED heredoc: ${TIP} renders below. The datasource URL cannot
+    # use the NAME "desktop": the grafana-server process resolves it via
+    # /etc/hosts to 127.0.1.1 (same reason as the prometheus
+    # self-scrape); the tailnet IP is the reachable, rendered form.
+    cat > "$PROV/datasources/ils.yml" << EOF
 apiVersion: 1
 datasources:
   - name: Prometheus
     type: prometheus
     uid: ils-prometheus
     access: proxy
-    url: http://desktop:9090
+    url: http://${TIP}:9090
     isDefault: true
     editable: false
 EOF
@@ -356,10 +374,10 @@ EOF
     chown -R grafana:grafana /var/lib/grafana/dashboards
     systemctl restart grafana-server
 fi
-do_ "grafana datasource provisioned (http://desktop:9090, default)" file_contains "$PROV/datasources/ils.yml" "http://desktop:9090"
+do_ "grafana datasource provisioned (http://${TIP}:9090, default)" file_contains "$PROV/datasources/ils.yml" "http://${TIP}:9090"
 do_ "grafana dashboard provisioned" bash -c 'test -s "$0" && grep -q "ils-phase1" "$0"' /var/lib/grafana/dashboards/ils-phase1.json
 do_ "grafana active" systemctl is-active grafana-server
-do_ "grafana answers on tailnet" bash -c 'curl -fsS -o /dev/null "http://$0:3000/api/health"' "$TIP"
+do_ "grafana answers on tailnet" bash -c 'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do curl -fsS -o /dev/null "http://$0:3000/api/health" && exit 0; sleep 1; done; exit 1' "$TIP"
 # --- firewall rules (belt-and-suspenders; see the trust-model note) ---
 [[ "$MODE" == "apply" ]] && ufw allow in on tailscale0 to any port 9090 proto tcp comment 'ILS prometheus, tailnet only'
 [[ "$MODE" == "apply" ]] && ufw allow in on tailscale0 to any port 9093 proto tcp comment 'ILS alertmanager, tailnet only'
