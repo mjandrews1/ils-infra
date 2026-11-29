@@ -5,7 +5,7 @@ YDB_VER="r2.04"               # TODO-verify latest r2.x on provisioning day
 ILS_CT="ils"; YDBDIR="/opt/yottadb"
 execute_in_ils() { lxc exec "$ILS_CT" -- bash -c "$*"; }
 if [[ "$MODE" == "apply" ]] && ! lxc exec ils -- test -x "$YDBDIR/ydb" 2>/dev/null; then
-    lxc exec "$ILS_CT" -- bash -c "curl -fsSLO https://gitlab.com/YottaDB/DB/YDB/-/raw/master/$YDB_INSTALLER"
+    lxc exec "$ILS_CT" -- bash -c "curl -fsSLO https://download.yottadb.com/$YDB_INSTALLER" # canonical URL per yottadb.com Get Started (the gitlab raw path 404s; found live Nov 29 2026)
     lxc exec "$ILS_CT" -- bash -c "sudo bash ./$YDB_INSTALLER --utf8 --verbose $YDB_VER" \
     | tee /tmp/ydbinstall.log # TODO-verify installer flags
 fi

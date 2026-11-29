@@ -3,7 +3,18 @@ source "$(dirname "$0")/common.sh"; require_root
 ILS_CT="ils"
 execute_in_ils() { lxc exec "$ILS_CT" -- bash -c "$*"; }
 if [[ "$MODE" == "apply" ]] && ! lxc exec ils -- test -f /etc/apt/sources.list.d/tarantool.list 2>/dev/null; then
-    execute_in_ils "curl -L https://tarantool.io/release/3/installer.sh | sudo bash" # official installer, versioned URL (the old /installer.sh now serves a 404 HTML page - found live Nov 29 2026)
+    # Official installer refuses unsupported distros (ubuntu/resolute found
+    # live, Nov 29 2026), but series-3 tarantool is STATIC per the installer's
+    # own series-3 branch: one repo for ALL deb systems. Register it manually,
+    # mirroring the installer's recipe (gpgkey + pin priority 1001).
+    execute_in_ils "apt-get install -y gnupg curl"
+    execute_in_ils "curl -fsSL https://download.tarantool.org/tarantool/release/3/gpgkey | gpg --dearmor > /usr/share/keyrings/tarantool.gpg"
+    execute_in_ils "echo 'deb [signed-by=/usr/share/keyrings/tarantool.gpg] https://download.tarantool.org/tarantool/release/3/linux-deb/ static main' > /etc/apt/sources.list.d/tarantool.list"
+    execute_in_ils "printf 'Package: tarantool
+Pin: origin download.tarantool.org
+Pin-Priority: 1001
+' > /etc/apt/preferences.d/tarantool"
+    execute_in_ils "apt-get update"
     execute_in_ils "apt-get install -y tarantool"
 fi
 do_ "tarantool repo registered" lxc exec "$ILS_CT" -- test -f /etc/apt/sources.list.d/tarantool.list
