@@ -24,6 +24,12 @@ do_ "profile 'ils' exists" lxc profile show "$ILS_CT"
 if [[ "$MODE" == "apply" ]] && ! lxc list -c n | grep -qw "$ILS_CT"; then
     lxc launch ubuntu:26.04 "$ILS_CT" --profile default --profile "$ILS_CT"
 fi
+# Boot-settle wait (found live, Nov 29 2026): LXD "RUNNING" is not "ready" -
+# the first ~30s race systemd-resolved/chrony inside a fresh guest and the
+# next scripts' curls/service checks fail. Wait for systemd + DNS.
+if [[ "$MODE" == "apply" ]]; then
+    lxc exec "$ILS_CT" -- bash -c 'for i in $(seq 1 60); do systemctl is-system-running 2>/dev/null | grep -qE "^(running|degraded)$" && getent hosts archive.ubuntu.com >/dev/null 2>&1 && exit 0; sleep 2; done; echo "guest not settled after 120s" >&2; exit 1'
+fi
 do_ "container '$ILS_CT' running" bash -c 'lxc list --format csv -c n s | grep -q "^ils,RUNNING"'
 # Boot-decryption ordering: if the LUKS data device is slow/unavailable at boot
 # (clevis stall, Tang down, typo'd passphrase), the node must NOT start a

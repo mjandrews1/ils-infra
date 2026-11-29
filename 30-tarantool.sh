@@ -3,7 +3,7 @@ source "$(dirname "$0")/common.sh"; require_root
 ILS_CT="ils"
 execute_in_ils() { lxc exec "$ILS_CT" -- bash -c "$*"; }
 if [[ "$MODE" == "apply" ]] && ! lxc exec ils -- test -f /etc/apt/sources.list.d/tarantool.list 2>/dev/null; then
-    execute_in_ils "curl -L https://tarantool.io/installer.sh | sudo bash" # official installer
+    execute_in_ils "curl -L https://tarantool.io/release/3/installer.sh | sudo bash" # official installer, versioned URL (the old /installer.sh now serves a 404 HTML page - found live Nov 29 2026)
     execute_in_ils "apt-get install -y tarantool"
 fi
 do_ "tarantool repo registered" lxc exec "$ILS_CT" -- test -f /etc/apt/sources.list.d/tarantool.list
