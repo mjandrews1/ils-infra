@@ -27,6 +27,19 @@ do_ "authorized_keys present with mode 600" \
 # End-to-end sftp from container is verified ON container (60-backup.sh first
 # run); this script cannot test it from storage itself.
 log "MANUAL follow-up: verify end-to-end from container once the key is staged (sftp -o BatchMode=yes -i /etc/ils/storage_key ils@storage)"
+# --- sshd: sftp-only service for the ils account. Its shell is nologin,
+# which breaks the stock EXTERNAL sftp-server subsystem (sshd launches it
+# through the user's shell, and nologin exits before the sftp version
+# packet: "error receiving version packet from server: packet too long",
+# found live Nov 29 2026). internal-sftp is served in-process and is the
+# standard sftp-only-account mechanism. Match blocks must stay at the END
+# of sshd_config; append-only with idempotent guard + sshd -t before reload.
+if [[ "$MODE" == "apply" ]] && ! grep -q "^Match User ils" /etc/ssh/sshd_config; then
+    printf '%s\n' 'Match User ils' '    ForceCommand internal-sftp' >> /etc/ssh/sshd_config
+    /usr/sbin/sshd -t && systemctl reload ssh
+fi
+do_ "sshd internal-sftp for ils user" \
+    bash -c 'grep -A1 "^Match User ils" /etc/ssh/sshd_config | grep -q "ForceCommand internal-sftp"'
 # --- firewall: ssh only from the tailnet, never WAN (storage has no public face) ---
 # ufw is absent from the minimized storage image ("ufw: command not found"
 # at this line, found live Nov 29 2026) - install before configuring.
