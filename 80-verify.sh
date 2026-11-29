@@ -10,7 +10,7 @@
 # ils guest section because this sweep runs on the container host).
 source "$(dirname "$0")/common.sh"; require_root
 FAILED=0
-for script in 00-preflight.sh 10-lxd.sh 20-yottadb.sh 30-tarantool.sh 40-security.sh 45-clevis.sh 50-pforth.sh 60-backup.sh 70-monitoring.sh logs-forward.sh; do
+for script in 00-preflight.sh 10-lxd.sh 20-yottadb.sh 30-tarantool.sh 40-security.sh 45-clevis.sh 50-pforth.sh 60-backup.sh 70-monitoring.sh 85-drill.sh logs-forward.sh; do
     log "=== $script --check ==="
     if ! bash "$(dirname "$0")/$script" --check; then
         FAILED=$((FAILED+1))
