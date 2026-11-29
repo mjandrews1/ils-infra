@@ -2,24 +2,24 @@
 source "$(dirname "$0")/common.sh"; require_root
 ILS_CT="ils"
 do_ "lxd initialized" lxc storage list
-if [[ "$MODE" == "apply" ]] && ! lxc profile show "$ILS_CT" >/dev/null 2>&1; then
-    lxc profile create "$ILS_CT"
+if [[ "$MODE" == "apply" ]] && ! lxc profile show "$ILS_CT" 2>/dev/null | grep -q ydbdisk; then
+    lxc profile show "$ILS_CT" >/dev/null 2>&1 || lxc profile create "$ILS_CT"
     cat << 'EOF' | lxc profile edit "$ILS_CT"
 name: ils
 description: meshgraph ils (yotta + tarantool co-located, FFI path)
 config:
-  limits.mem: 28GB  # leave 4GB for host/m1-build
-  limits.mem.lock: "true"  # mlock for yotta db + tarantool memtx
+  limits.memory: 28GB  # leave 4GB for host/m1-build (was limits.mem; not an LXD key)
   security.nesting: "true"  # required for LUKS-less overlay + ufw inside
   raw.lxc: |
     lxc.prlimit.nofile=1048576
+    lxc.prlimit.memlock=unlimited  # mlock for yotta db + tarantool memtx (limits.mem.lock is not an LXD key; found live Nov 29 2026)
 devices:
   ydbdisk:
     type: disk
     path: /var/lib/yottadb
     source: /var/lib/ils/ydb  # dedicated fs (put this on LUKS at disk setup)
 EOF
-    log "profile created; see 00-preflight note re LUKS for /var/lib/ils/ydb"
+    log "profile configured; see 00-preflight note re LUKS for /var/lib/ils/ydb"
 fi
 do_ "profile 'ils' exists" lxc profile show "$ILS_CT"
 if [[ "$MODE" == "apply" ]] && ! lxc list -c n | grep -qw "$ILS_CT"; then
