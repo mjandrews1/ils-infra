@@ -39,12 +39,16 @@ if [[ "$MODE" == "apply" ]]; then
 fi
 do_ "pforth binary present" lxc exec "$ILS_CT" -- test -x "$PFORTH_BIN"
 # ILS-words probe: a real read-only round trip against the live (empty)
-# entity region - YDB.NEXT with no subscript is $ORDER(^entity): a clean
+# entity region - YDB.NEXT with no subscript is $O(^entity("")): a clean
 # empty result on a healthy region, never an error.
 # TODO-verify settled Nov 29 2026, against the pinned pForth tree: the
 # CLI has NO -e option (pf_main.c parses only -i, -q, -d and an optional
 # source FILE; the old `-e "0 s\" ydb.get\"..."` probe could never have
-# worked). Probes run as source files; BYE-CODE (pForth >= V2.0.0) is the
-# exit-status channel the do_ verdict reads.
-do_ "pforth binary with ILS words" lxc exec "$ILS_CT" -- bash -c 'd=""; for x in /usr/local/lib/yottadb/* /opt/yottadb /opt/yottadb/*; do test -x "$x/ydb" && d="$x" && break; done; test -n "$d" || exit 1; export ydb_dist="$d" ydb_gbldir=/var/lib/yottadb/ols/ils.gld; printf "%s\n" ": probe s\" entity\" s\" \" YDB.NEXT IF .\" YDB-PROBE-FAIL\" CR -1 BYE-CODE ! BYE THEN .\" YDB-PROBE-OK\" CR ;" "probe bye" > /tmp/ils-probe.4th; /opt/pforth/build/pforth_standalone -q /tmp/ils-probe.4th'
+# worked). Probes run as source files; the verdict rides BYE-CODE
+# (pForth >= V2.0.0) - honored ONLY on clean EOF exit. Never end a probe
+# file with BYE: THROW_BYE from inside an included source unwinds through
+# the include machinery and the process exit code becomes 0, masking the
+# verdict (seen live, attempt 4: YDB-PROBE-FAIL printed, exit 0). So the
+# file ends with plain "probe" and stdin </dev/null forces the EOF exit.
+do_ "pforth binary with ILS words" lxc exec "$ILS_CT" -- bash -c 'd=""; for x in /usr/local/lib/yottadb/* /opt/yottadb /opt/yottadb/*; do test -x "$x/ydb" && d="$x" && break; done; test -n "$d" || exit 1; export ydb_dist="$d" ydb_gbldir=/var/lib/yottadb/ols/ils.gld; printf "%s\n" ": probe s\" entity\" s\" \" YDB.NEXT IF .\" YDB-PROBE-FAIL\" CR -1 BYE-CODE ! THEN .\" YDB-PROBE-OK\" CR ;" "probe" > /tmp/ils-probe.4th; /opt/pforth/build/pforth_standalone -q /tmp/ils-probe.4th < /dev/null'
 finish
