@@ -16,12 +16,31 @@ ILS_CT="ils"
 # decision down with its reason, retire this script's build step, and move
 # the probe words to Python - do not half-patch both.
 PFORTH_BIN=/opt/pforth/build/pforth_standalone
-[[ "$MODE" == "apply" ]] && lxc exec "$ILS_CT" -- git clone https://github.com/mjandrews1/meshgraph-ils.git /opt/meshgraph-ils 2>/dev/null || true
+if [[ "$MODE" == "apply" ]]; then
+    # git may be absent in a fresh guest (the silent clone failure is what
+    # the "repo cloned" DRIFT was showing); the build script installs the
+    # rest of its own deps, but the clone happens before it runs.
+    lxc exec "$ILS_CT" -- bash -c 'command -v git >/dev/null 2>&1 || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git; }'
+    lxc exec "$ILS_CT" -- git clone https://github.com/mjandrews1/meshgraph-ils.git /opt/meshgraph-ils 2>/dev/null || true
+fi
 do_ "repo cloned" lxc exec "$ILS_CT" -- test -d /opt/meshgraph-ils
 if [[ "$MODE" == "apply" ]]; then
-    # pForth clone + build: bindings live at ils/probes/pforth_custom.c
-    lxc exec "$ILS_CT" -- bash -c "cd /opt/meshgraph-ils && ./ils/probes/build_pforth.sh" # TODO: that script is a Phase-1 artifact
+    # pForth clone + build: bindings live at ils/probes/pforth_custom.c,
+    # replacing csrc/pfcustom.c (the documented pForth extension point) in a
+    # pinned philburk/pforth tree (e5617638c3a397c644fe82c6301711867a0ca1bf,
+    # studied and written against exactly that commit). Read-only ABI:
+    # YDB.GET YDB.DATA YDB.NEXT YDB.PREV YDB.NODE.NEXT YDB.BUF YDB.BUFLEN -
+    # no ydb_set/delete/incr/lock binding anywhere in the extension.
+    lxc exec "$ILS_CT" -- bash -c "cd /opt/meshgraph-ils && ./ils/probes/build_pforth.sh"
 fi
 do_ "pforth binary present" lxc exec "$ILS_CT" -- test -x "$PFORTH_BIN"
-do_ "pforth binary with ILS words" lxc exec "$ILS_CT" -- "$PFORTH_BIN" -e "0 s\" ydb.get\" nip find drop bye"
+# ILS-words probe: a real read-only round trip against the live (empty)
+# entity region - YDB.NEXT with no subscript is $ORDER(^entity): a clean
+# empty result on a healthy region, never an error.
+# TODO-verify settled Nov 29 2026, against the pinned pForth tree: the
+# CLI has NO -e option (pf_main.c parses only -i, -q, -d and an optional
+# source FILE; the old `-e "0 s\" ydb.get\"..."` probe could never have
+# worked). Probes run as source files; BYE-CODE (pForth >= V2.0.0) is the
+# exit-status channel the do_ verdict reads.
+do_ "pforth binary with ILS words" lxc exec "$ILS_CT" -- bash -c 'd=""; for x in /usr/local/lib/yottadb/* /opt/yottadb /opt/yottadb/*; do test -x "$x/ydb" && d="$x" && break; done; test -n "$d" || exit 1; export ydb_dist="$d" ydb_gbldir=/var/lib/yottadb/ols/ils.gld; printf "%s\n" ": probe s\" entity\" s\" \" YDB.NEXT IF .\" YDB-PROBE-FAIL\" CR -1 BYE-CODE ! BYE THEN .\" YDB-PROBE-OK\" CR ;" "probe bye" > /tmp/ils-probe.4th; /opt/pforth/build/pforth_standalone -q /tmp/ils-probe.4th'
 finish
