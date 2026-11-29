@@ -95,7 +95,7 @@ ydb_dir="$SCRATCH/opt/yottadb"; ydb_dist=/opt/yottadb  # restored layout
 $ydb_dist/mupip integ -file "$ydb_dir/ols/entity.dat" # TODO-verify mupip integ args
 keysum=$($ydb_dist/mupip integ -fast 2>&1 | tail -3)
 # Comparison: restored global count must equal live count for the drilled family.
-live=$(lxc-host-helper 'mumps -direct: write $order(${entity(""),-1)') # TODO: call via host mumps or FFI probe
+live=$(lxc-host-helper 'mumps -direct: write $order(^entity(""),-1)') # TODO: call via host mumps or FFI probe
 echo "verify: $keysum"; echo "live=$live"
 echo "drill OK $(date -Is) snap=$snap" >> /var/log/ils/restore-drill.log
 EOF
