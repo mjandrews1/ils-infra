@@ -2,18 +2,20 @@
 source "$(dirname "$0")/common.sh"; require_root
 ILS_CT="ils"
 execute_in_ils() { lxc exec "$ILS_CT" -- bash -c "$*"; }
-if [[ "$MODE" == "apply" ]] && ! lxc exec ils -- test -f /etc/apt/sources.list.d/tarantool.list 2>/dev/null; then
-    # Official installer refuses unsupported distros (ubuntu/resolute found
-    # live, Nov 29 2026), but series-3 tarantool is STATIC per the installer's
-    # own series-3 branch: one repo for ALL deb systems. Register it manually,
-    # mirroring the installer's recipe (gpgkey + pin priority 1001).
+if [[ "$MODE" == "apply" ]] && ! lxc exec ils -- grep -qF "deb [signed-by=/usr/share/keyrings/tarantool.gpg] https://download.tarantool.org/tarantool/release/series-3/linux-deb static main" /etc/apt/sources.list.d/tarantool.list 2>/dev/null; then
+    # Official installer refuses unsupported distros (ubuntu/resolute, found
+    # live Nov 29 2026). Tarantool publishes a STATIC series-3 deb repo serving
+    # all deb systems (verified live Nov 29 2026):
+    #   repo: https://download.tarantool.org/tarantool/release/series-3/linux-deb
+    #         (dists/static/{InRelease,Release} exist; Components: main; amd64)
+    #   gpg:  https://download.tarantool.org/tarantool/release/series-3/gpgkey
+    # NB: paths WITHOUT the "series-" prefix (release/3/...) 302 to the
+    # marketing site (soft-404 HTML). Do not "simplify" them. The guard is
+    # content-based so a stale/incorrect tarantool.list re-registers.
     execute_in_ils "apt-get install -y gnupg curl"
-    execute_in_ils "curl -fsSL https://download.tarantool.org/tarantool/release/3/gpgkey | gpg --dearmor > /usr/share/keyrings/tarantool.gpg"
-    execute_in_ils "echo 'deb [signed-by=/usr/share/keyrings/tarantool.gpg] https://download.tarantool.org/tarantool/release/3/linux-deb/ static main' > /etc/apt/sources.list.d/tarantool.list"
-    execute_in_ils "printf 'Package: tarantool
-Pin: origin download.tarantool.org
-Pin-Priority: 1001
-' > /etc/apt/preferences.d/tarantool"
+    execute_in_ils "curl -fsSL https://download.tarantool.org/tarantool/release/series-3/gpgkey | gpg --dearmor > /usr/share/keyrings/tarantool.gpg"
+    execute_in_ils "echo 'deb [signed-by=/usr/share/keyrings/tarantool.gpg] https://download.tarantool.org/tarantool/release/series-3/linux-deb static main' > /etc/apt/sources.list.d/tarantool.list"
+    execute_in_ils "printf 'Package: tarantool\nPin: origin download.tarantool.org\nPin-Priority: 1001\n' > /etc/apt/preferences.d/tarantool"
     execute_in_ils "apt-get update"
     execute_in_ils "apt-get install -y tarantool"
 fi
