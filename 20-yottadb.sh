@@ -4,12 +4,18 @@ YDB_INSTALLER="ydbinstall.sh" # TODO-verify: fetch current from docs.yottadb.com
 YDB_VER="r2.04"               # TODO-verify latest r2.x on provisioning day
 ILS_CT="ils"; YDBDIR="/opt/yottadb"
 execute_in_ils() { lxc exec "$ILS_CT" -- bash -c "$*"; }
-if [[ "$MODE" == "apply" ]] && ! lxc exec ils -- test -x "$YDBDIR/ydb" 2>/dev/null; then
+# Found live Nov 29 2026: the hardcoded "test -x /opt/yottadb/ydb" drifted
+# even though YottaDB r2.04 UTF-8 was installed - this check had NEVER run
+# before (pre-trap sweeps always died at an earlier script). ydbinstall's
+# installdir is not guaranteed to be /opt/yottadb: resolve the real one via
+# the /usr/local/bin symlinks ydbinstall creates, then known installdirs.
+ydb_installed() { lxc exec "$ILS_CT" -- bash -c 'p=$(readlink -f "$(command -v mumps 2>/dev/null)"); test -n "$p" && test -x "$(dirname "$p")/ydb" && exit 0; for d in /opt/yottadb /opt/yottadb/* /usr/local/lib/yottadb/*; do test -x "$d/ydb" && exit 0; done; exit 1'; }
+if [[ "$MODE" == "apply" ]] && ! ydb_installed 2>/dev/null; then
     lxc exec "$ILS_CT" -- bash -c "curl -fsSLO https://download.yottadb.com/$YDB_INSTALLER" # canonical URL per yottadb.com Get Started (the gitlab raw path 404s; found live Nov 29 2026)
     lxc exec "$ILS_CT" -- bash -c "sudo bash ./$YDB_INSTALLER --utf8 --verbose $YDB_VER" \
     | tee /tmp/ydbinstall.log # TODO-verify installer flags
 fi
-do_ "yottadb installed" bash -c "lxc exec ils -- test -x $YDBDIR/ydb"
+do_ "yottadb installed" ydb_installed
 # --- region layout: one region per global family, per the schema annex ---
 cat > /tmp/region_layout.gde << 'EOF'
 ! /tmp/region_layout.gde - GDE script: schema-per-region layout
@@ -42,12 +48,26 @@ add -name ^isn -region=ERM ! ^isn (issn-issnl) rides ERM/serial identity
 show -name
 exit
 EOF
-if [[ "$MODE" == "apply" ]]; then
+# GATE (decision Nov 29 2026): the GDE schema annex below is PHASE-1 work.
+# 20-yottadb verifies the installation here and now; region creation runs
+# only on an explicit opt-in (ILS_ANNEX=1) so a routine apply sweep can
+# never half-land the annex (the GDE/mupip invocations still carry Phase-1
+# TODO-verify items, and 60-backup arms its crons the moment entity.dat
+# appears - the annex must land deliberately, all at once).
+if [[ "$MODE" == "apply" && "${ILS_ANNEX:-" == "1" ]]; then
     lxc file push /tmp/region_layout.gde "$ILS_CT/tmp/"
     execute_in_ils 'export ydb_dir=$ydb_dir && $ydb_dist/mumps -run GDE < /tmp/region_layout.gde' # TODO-verify GDE invocation
     execute_in_ils 'cd $ydb_dir && $ydb_dist/mupip create -region=*' # creates .dat files
     execute_in_ils 'find $ydb_dir -name "*.dat" -exec $ydb_dist/mupip set -journal=enable,nobefore,file={}.mjl {} \;' # TODO-verify filter syntax
 fi
-do_ "entity region exists" lxc exec "$ILS_CT" -- ls -l /opt/yottadb/ols/entity.dat
-do_ "journaling on all regions" lxc exec "$ILS_CT" -- ls /opt/yottadb/ols/*.mjl
+# Check mode probes REALITY regardless of the gate: drift honestly reports
+# "annex not built yet" until Phase 1, and passes from the moment it lands.
+# Apply mode without the opt-in logs a SKIP, not a drift.
+if [[ "$MODE" == "check" || "${ILS_ANNEX:-" == "1" ]]; then
+    do_ "entity region exists" lxc exec "$ILS_CT" -- ls -l /opt/yottadb/ols/entity.dat
+    do_ "journaling on all regions" lxc exec "$ILS_CT" -- ls /opt/yottadb/ols/*.mjl
+else
+    log "region annex: skipped (Phase 1 gate; apply with ILS_ANNEX=1 when Phase 1 begins)"
+    log "journaling: skipped (Phase 1 gate)"
+fi
 finish
