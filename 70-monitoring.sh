@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
+# 70-monitoring.sh - node_exporter + textfile dir + probe crons on the
+# ils guest. Prometheus/Grafana live on desktop (the fleet observability
+# node, Phase 0.5 decision: observer must not live on the observed);
+# this script only wires node_exporter and the textfile directory the
+# probes write into.
 source "$(dirname "$0")/common.sh"; require_root
 ILS_CT="ils"
-# Prometheus/Grafana live on desktop; this script only installs and wires
-# node_exporter + the textfile directory the Forth probes write into.
 TEXTFILE_DIR="/var/lib/prometheus-node-exporter/textfile"
 if [[ "$MODE" == "apply" ]]; then
     lxc exec "$ILS_CT" -- apt-get install -y prometheus-node-exporter
@@ -10,34 +13,94 @@ if [[ "$MODE" == "apply" ]]; then
     # The drop-in directory does not exist until created (found live Nov 29
     # 2026: the bare redirect failed with "textfile.conf: No such file or
     # directory" and node_exporter kept its default textfile directory).
-    lxc exec "$ILS_CT" -- bash -c "mkdir -p /etc/systemd/system/prometheus-node-exporter.service.d && printf '%s\\n' '[Service]' 'ExecStart=' 'ExecStart=/usr/bin/prometheus-node-exporter --collector.textfile.directory=$TEXTFILE_DIR' > /etc/systemd/system/prometheus-node-exporter.service.d/textfile.conf" || true
+    lxc exec "$ILS_CT" -- bash -c "mkdir -p /etc/systemd/system/prometheus-node-exporter.service.d && printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=/usr/bin/prometheus-node-exporter --collector.textfile.directory=$TEXTFILE_DIR' > /etc/systemd/system/prometheus-node-exporter.service.d/textfile.conf" || true
     lxc exec "$ILS_CT" -- systemctl daemon-reload
     lxc exec "$ILS_CT" -- systemctl restart prometheus-node-exporter
 fi
 do_ "node_exporter installed" lxc exec "$ILS_CT" -- systemctl is-active prometheus-node-exporter
 do_ "textfile dir present" lxc exec "$ILS_CT" -- test -d "$TEXTFILE_DIR"
-# Probe cadence: minute interval during pilot; TODO: switch to hourly at full
-# scale per capacity model. Forth source is NOT executable: the cron runs the
-# pForth binary AS THE INTERPRETER for watch.4th (cross-layer fix, Nov 27
-# 2026; the old line executed the .4th file directly and failed silently,
-# which ProbeStale would have paged 15 minutes later).
-PFORTH_BIN=/opt/pforth/build/pforth_standalone
+# --- watch.4th lag probe (sync-lag, THE pipeline-death metric) ---
+# The minute cron runs the wrapper, and the wrapper runs the pForth
+# binary AS THE INTERPRETER for the app repo's watch.4th (the .4th file
+# is source, never executable - cross-layer contract, Nov 27 2026).
+#
+# The Nov 27 cron line is replaced wholesale (found live Nov 29 2026,
+# watch.4th slice: the line could never have produced a scrapeable
+# metric): it named user "ils", which no infra script creates (cron
+# skips jobs for unknown users); it redirected to ils.probes, and the
+# textfile collector only reads *.prom files (the repo's own emitters
+# write ils_backup.prom / ils_drill.prom); it carried no ydb_dist /
+# ydb_gbldir, which the read-only probe words require (they never set
+# their own env); no -q (the pForth banner would pollute the file); no
+# stdin redirect (the EOF exit is what returns BYE-CODE). A fat cron
+# line cannot fix all five cleanly, so the logic lives in the wrapper
+# below, same pattern as 60-backup.sh's ils-backup.sh.
+# Failure contract: a probe read error prints meshgraph_sync_probe_success
+# 0 (visible series); a probe that cannot run leaves the same fallback
+# line or an absent file; a dead cron stops advancing probe_ts
+# (ProbeStale alert: time() - meshgraph_sync_probe_ts).
 if [[ "$MODE" == "apply" ]]; then
-    printf '%s\n' "*/1 * * * * ils $PFORTH_BIN /opt/meshgraph-ils/ils/probes/watch.4th > $TEXTFILE_DIR/ils.probes 2>/dev/null" \
-        | lxc exec "$ILS_CT" -- tee /etc/cron.d/ils-probes >/dev/null
+    cat > /tmp/ils-watch.sh << 'EOF'
+#!/usr/bin/env bash
+# ils-watch.sh - minute watch.4th probe wrapper (/etc/cron.d/ils-probes).
+# Staged by 70-monitoring.sh apply. The probe is read-only by
+# construction (no ydb_set binding exists in the pForth extension);
+# this wrapper provides the env the probe words never set themselves
+# and lands the output atomically (write .tmp, rename: the textfile
+# collector must never read a half-written .prom).
+set -u
+TEXTFILE=/var/lib/prometheus-node-exporter/textfile
+OUT="$TEXTFILE/ils_watch.prom"
+PFORTH=/opt/pforth/build/pforth_standalone
+PROBE=/opt/meshgraph-ils/ils/probes/watch.4th
+mkdir -p "$TEXTFILE"
+# Installdir by known-paths probe (NOT command -v/readlink chains,
+# unreliable under lxc exec - found live Nov 29 2026).
+d=""
+for x in /usr/local/lib/yottadb/* /opt/yottadb /opt/yottadb/*; do
+    test -x "$x/ydb" && d="$x" && break
+done
+if [ -z "$d" ]; then
+    printf 'meshgraph_sync_probe_success 0\n' > "$OUT.tmp"
+else
+    if ! ydb_dist="$d" ydb_gbldir=/var/lib/yottadb/ols/ils.gld \
+        "$PFORTH" -q "$PROBE" < /dev/null > "$OUT.tmp" 2>/dev/null; then
+        # Probe verdict (exit 255) or a probe that cannot run at all:
+        # one honest fallback line, never a partial metric block.
+        printf 'meshgraph_sync_probe_success 0\n' > "$OUT.tmp"
+    fi
 fi
-do_ "probe cron present" lxc exec "$ILS_CT" -- grep -q "watch.4th" /etc/cron.d/ils-probes
+# Freshness stamp: the read-only probe ABI has no clock word by design,
+# so the wrapper owns ProbeStale evidence.
+printf '# HELP meshgraph_sync_probe_ts Unix seconds of the last probe wrapper run.\n' >> "$OUT.tmp"
+printf '# TYPE meshgraph_sync_probe_ts gauge\n' >> "$OUT.tmp"
+printf 'meshgraph_sync_probe_ts %s\n' "$(date +%s)" >> "$OUT.tmp"
+mv "$OUT.tmp" "$OUT"
+EOF
+    lxc file push /tmp/ils-watch.sh "$ILS_CT/usr/local/sbin/ils-watch.sh"
+    lxc exec "$ILS_CT" -- chmod +x /usr/local/sbin/ils-watch.sh
+    printf '%s\n' "*/1 * * * * root /usr/local/sbin/ils-watch.sh" \
+        | lxc exec "$ILS_CT" -- tee /etc/cron.d/ils-probes >/dev/null
+    # Immediate evidence: run the wrapper now instead of waiting for the
+    # first cron tick, so every apply also validates watch.4th live.
+    lxc exec "$ILS_CT" -- /usr/local/sbin/ils-watch.sh
+fi
+do_ "probe cron present" lxc exec "$ILS_CT" -- grep -q "ils-watch.sh" /etc/cron.d/ils-probes
+do_ "probe wrapper present" lxc exec "$ILS_CT" -- test -x /usr/local/sbin/ils-watch.sh
+do_ "watch.4th probe file present" lxc exec "$ILS_CT" -- test -f /opt/meshgraph-ils/ils/probes/watch.4th
+do_ "probe metrics file present" lxc exec "$ILS_CT" -- test -s "$TEXTFILE_DIR/ils_watch.prom"
 # Perf evidence cron (belt-and-suspenders, Nov 27 2026): the code drafts
 # schedule the weekly bench "via the existing 60-style cron pattern" but no
 # infra script installed it - the PerfBandRed alert had no producer.
 # Weekly, Sunday 04:30 UTC: after backup, before index-cache drift matters.
 if [[ "$MODE" == "apply" ]]; then
-    printf '%s\n' "30 4 * * 0 ils /opt/meshgraph-ils/ils/perf/run_bench.py >> /var/log/ils/perf.log 2>&1" \
+    printf '%s\n' "30 4 * * 0 root /opt/meshgraph-ils/ils/perf/run_bench.py >> /var/log/ils/perf.log 2>&1" \
         | lxc exec "$ILS_CT" -- tee /etc/cron.d/ils-perf >/dev/null
 fi
 do_ "perf bench cron present" lxc exec "$ILS_CT" -- grep -q "run_bench.py" /etc/cron.d/ils-perf
 # Sync daemon unit is an APP-layer artifact (meshgraph-ils repo, Phase 1);
-# this check drifts until that repo deploys. Deliberate: fleet sweeps should
-# SAY "sync daemon not deployed" rather than never look.
+# deployed and active since the sync-daemon slice. Kept as a sweep check
+# so the fleet sweep still SAYS when it is missing rather than never
+# looking.
 do_ "sync daemon unit present (app-layer, Phase 1)" lxc exec "$ILS_CT" -- test -f /etc/systemd/system/ils-sync.service
 finish
