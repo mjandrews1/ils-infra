@@ -78,6 +78,17 @@ if [[ "$MODE" == "apply" && "${ILS_ANNEX:-}" == "1" ]]; then
     # GDE honoring $ydb_gbldir, bare `mupip create` reading it, journal
     # argument form. Journal files take the <name>.mjl convention (the
     # --check probe below greps ols/*.mjl).
+    # Gap-audit item 5 (predicted Nov 25, found live Nov 29 2026): the
+    # passthrough volume is owned by host root (uid 0), which is UNMAPPED
+    # in the unprivileged guest - guest root's mkdir died "Permission
+    # denied". Hand the volume to the uid the guest's root is actually
+    # mapped to (default 100000), read from the guest's own uid_map/gid_map
+    # so nothing is hardcoded; in a privileged container the same lines
+    # resolve to 0:0 and are a harmless no-op. Host keeps read paths
+    # (restic, auditd) either way. Idempotent: re-apply re-owns nothing new.
+    YDB_UID="$(lxc exec "$ILS_CT" -- awk 'NR==1{print $2}' /proc/self/uid_map)"
+    YDB_GID="$(lxc exec "$ILS_CT" -- awk 'NR==1{print $2}' /proc/self/gid_map)"
+    chown -R "$YDB_UID:$YDB_GID" /var/lib/ils/ydb
     YDB_PROBE='d=""; for x in /usr/local/lib/yottadb/* /opt/yottadb /opt/yottadb/*; do test -x "$x/ydb" && d="$x" && break; done; test -n "$d" || { echo "ydb installdir not found" >&2; exit 1; }; export ydb_dist="$d" ydb_gbldir=/var/lib/yottadb/ols/ils.gld'
     execute_in_ils "$YDB_PROBE"'
         mkdir -p /var/lib/yottadb/ols && cd /var/lib/yottadb &&
