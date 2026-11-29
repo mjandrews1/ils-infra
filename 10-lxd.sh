@@ -30,16 +30,22 @@ fi
 if [[ "$MODE" == "apply" ]]; then
     lxc exec "$ILS_CT" -- bash -c 'for i in $(seq 1 60); do systemctl is-system-running 2>/dev/null | grep -qE "^(running|degraded)$" && getent hosts archive.ubuntu.com >/dev/null 2>&1 && exit 0; sleep 2; done; echo "guest not settled after 120s" >&2; exit 1'
 fi
-do_ "container '$ILS_CT' running" bash -c 'lxc list --format csv -c n s | grep -q "^ils,RUNNING"'
+# Found live Nov 29 2026: the old check ran "lxc list --format csv -c n s",
+# which lxc parses as columns=n plus name-filter "s" - csv output was just
+# "ils", the state column was never printed, and the grep could never match.
+do_ "container '$ILS_CT' running" bash -c 'lxc list --format csv -c ns | grep -q "^ils,RUNNING"'
 # Boot-decryption ordering: if the LUKS data device is slow/unavailable at boot
 # (clevis stall, Tang down, typo'd passphrase), the node must NOT start a
 # half-alive ils container against a missing ydbdisk. Order lxd after the mount.
-D=/etc/systemd/system/lxd.service.d
+# LXD here is a SNAP: the daemon unit is snap.lxd.daemon.service (found live
+# Nov 29 2026: the old lxd.service.d drop-in targeted a unit that does not
+# exist on snap installs, so the ordering was never enforced).
 # LAYERING (explicit): LUKS + clevis live on the HOST block device
 # (/dev/mapper/... -> host /var/lib/ils/ydb). The guest's /var/lib/yottadb is
 # this host path via disk passthrough - the guest NEVER sees cryptsetup/LUKS.
 # All LUKS/clevis checks in this repo therefore run host-side (no lxc exec);
 # guest-side checks (lxc exec ...) are for software and services only.
+D=/etc/systemd/system/snap.lxd.daemon.service.d
 if [[ "$MODE" == "apply" ]] && [[ ! -f "$D/ils-ydb-order.conf" ]]; then
     mkdir -p "$D"
     cat > "$D/ils-ydb-order.conf" <<'EOF'
@@ -51,4 +57,6 @@ EOF
     systemctl daemon-reload
 fi
 do_ "lxd mounts-after-ydb drop-in" test -f "$D/ils-ydb-order.conf"
+do_ "lxd ordered after ydb mount (systemd consumed the drop-in)" \
+    bash -c 'systemctl show -p After -p Requires snap.lxd.daemon.service | grep -q var-lib-ils-ydb.mount'
 finish

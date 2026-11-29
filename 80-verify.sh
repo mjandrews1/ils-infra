@@ -1,9 +1,23 @@
 #!/usr/bin/env bash
 # Full read-only sweep for the ils node: run after any post-provision change.
 # Modeled on fleet_sweep.sh discipline (read-only, drift is the signal).
+# Nov 29 2026 fix: a sub-script exiting nonzero (drift found) used to abort
+# the whole sweep via set -e - but the point of a sweep is the FULL report.
+# Every script now runs; drifters are counted and the sweep exits nonzero at
+# the end with FINISHED set deliberately (the ABORT trap stays reserved for
+# genuine mid-script aborts).
 source "$(dirname "$0")/common.sh"; require_root
+FAILED=0
 for script in 00-preflight.sh 10-lxd.sh 20-yottadb.sh 30-tarantool.sh 40-security.sh 45-clevis.sh 50-pforth.sh 60-backup.sh 70-monitoring.sh; do
     log "=== $script --check ==="
-    bash "$(dirname "$0")/$script" --check
+    if ! bash "$(dirname "$0")/$script" --check; then
+        FAILED=$((FAILED+1))
+    fi
 done
-log "node swept; see per-script summaries above"
+if [[ "$FAILED" -gt 0 ]]; then
+    log "node swept: $FAILED script(s) reported drift (see summaries above)"
+    FINISHED=1
+    exit 1
+fi
+log "node swept: all scripts clean (see per-script summaries above)"
+finish

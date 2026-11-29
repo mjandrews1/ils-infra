@@ -59,7 +59,11 @@ else
 fi
 # Scheduled restore drill (weekly, to /tmp inside the container, verify + discard)
 DRILL_LINE="30 3 * * 0 root /usr/local/sbin/ils-restore-drill.sh"
-if [[ "$MODE" == "apply" ]] && ! lxc exec "$ILS_CT" -- grep -qF "$DRILL_LINE" /etc/cron.d/ils-backup 2>/dev/null; then
+# Existence guard INSIDE the guest: the disarm above may have just removed
+# the cron file, and lxc exec relays the guest's stderr to the terminal
+# (found live: "grep: /etc/cron.d/ils-backup: No such file or directory"
+# noise right after the gated disarm, despite the host-side 2>/dev/null).
+if [[ "$MODE" == "apply" ]] && ! lxc exec "$ILS_CT" -- bash -c "test -f /etc/cron.d/ils-backup && grep -qF '$DRILL_LINE' /etc/cron.d/ils-backup" 2>/dev/null; then
     cat > /tmp/ils-restore-drill.sh << 'EOF'
 #!/usr/bin/env bash
 # Weekly restore drill: restic-restore the LATEST snapshot into scratch,
