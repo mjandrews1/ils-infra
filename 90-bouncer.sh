@@ -251,6 +251,37 @@ DDNS_EOF
     systemctl restart caddy
 fi
 
+# --- immediate evidence (apply only, BEFORE the checks: the A-record and
+# TLS-probe do_ checks below verify state this block creates, so on first
+# apply the DDNS records must land and the certs issue FIRST - the
+# ordering bug found live Nov 30 2026, attempt 2 aborted at the record
+# check because the updater had not run yet). The DNS records land NOW,
+# the cert is issued NOW (DNS-01 needs no inbound 80), and all three
+# names are probed through real TLS handshakes before the run reports
+# success. The DDNS output is TEE'd into /var/log/ils/ddns.log (the
+# immediate run is a real ddns run; the cron redirect only creates the
+# file when cron fires first - the backup.log lesson). ---
+if [[ "$MODE" == "apply" ]]; then
+    /usr/local/sbin/ils-ddns.sh 2>&1 | tee -a /var/log/ils/ddns.log
+    log "waiting for TLS listener (DNS-01 issuance, up to ~90s)"
+    probed=""
+    for i in $(seq 1 45); do
+        if curl -sS --max-time 5 --resolve "$DDNS_HOST.flamingyak.com:443:127.0.0.1" \
+            "https://$DDNS_HOST.flamingyak.com/" >/dev/null 2>&1; then probed=1; break; fi
+        sleep 2
+    done
+    if [ -z "$probed" ]; then
+        log "FAIL: HTTPS probe did not come up; last caddy logs:"
+        journalctl -u caddy --no-pager -n 20 >&2 || true
+        exit 1
+    fi
+    for d in $DOMAINS; do
+        echo "--- https://$DDNS_HOST.$d/ (cert chain verified against system CAs)"
+        curl -sS --max-time 15 --resolve "$DDNS_HOST.$d:443:127.0.0.1" "https://$DDNS_HOST.$d/" || true
+    done
+    journalctl -u caddy --no-pager 2>/dev/null | grep -i "certificate obtained" | tail -5 || true
+fi
+
 # --- helper functions used by do_ checks (run on THIS host) ---
 pb_var() { bash -c "set -a; . '$PB_ENV_FILE'; set +a; printf '%s' \"\${$1:-}\""; }
 pb_post() { # pb_post <path> [extra --arg/--argjson pairs...]
@@ -339,27 +370,4 @@ for d in $DOMAINS; do
     do_ "$DDNS_HOST.$d TLS termination probe (real cert, local resolve)" tls_probe_ok "$d"
 done
 
-# --- immediate evidence (apply only): the DNS records land NOW, the cert
-# is issued NOW (DNS-01 needs no inbound 80), and all three names are
-# probed through real TLS handshakes before the run reports success. ---
-if [[ "$MODE" == "apply" ]]; then
-    /usr/local/sbin/ils-ddns.sh
-    log "waiting for TLS listener (DNS-01 issuance, up to ~90s)"
-    probed=""
-    for i in $(seq 1 45); do
-        if curl -sS --max-time 5 --resolve "$DDNS_HOST.flamingyak.com:443:127.0.0.1" \
-            "https://$DDNS_HOST.flamingyak.com/" >/dev/null 2>&1; then probed=1; break; fi
-        sleep 2
-    done
-    if [ -z "$probed" ]; then
-        log "FAIL: HTTPS probe did not come up; last caddy logs:"
-        journalctl -u caddy --no-pager -n 20 >&2 || true
-        exit 1
-    fi
-    for d in $DOMAINS; do
-        echo "--- https://$DDNS_HOST.$d/ (cert chain verified against system CAs)"
-        curl -sS --max-time 15 --resolve "$DDNS_HOST.$d:443:127.0.0.1" "https://$DDNS_HOST.$d/" || true
-    done
-    journalctl -u caddy --no-pager 2>/dev/null | grep -i "certificate obtained" | tail -5 || true
-fi
 finish
