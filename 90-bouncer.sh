@@ -358,8 +358,12 @@ ufw_allows() { ufw status | grep -qE "^$1/tcp[[:space:]]+ALLOW"; }
 # exactly (live-grounded), and the process-attachment check encodes the
 # aa-status evidence line "/usr/local/bin/caddy (57510) caddy": the
 # profile is not just loaded, the RUNNING process is confined under it.
+# aa-status INDENTS its listing lines (the attachment line prints as
+# "   /usr/local/bin/caddy (57510) caddy" - live-grounded from Mark's
+# paste; the first regex anchored at column zero and drifted). Keep the
+# end anchor, drop the start anchor.
 aa_enforced() { grep -q "^caddy (enforce)$" /sys/kernel/security/apparmor/profiles; }
-caddy_confined() { aa-status 2>/dev/null | grep -qE "^/usr/local/bin/caddy \([0-9]+\) caddy$"; }
+caddy_confined() { aa-status 2>/dev/null | grep -qE "/usr/local/bin/caddy \([0-9]+\) caddy$"; }
 ddns_fresh_ok() { test -s /var/log/ils/ddns.log && [ -n "$(find /var/log/ils/ddns.log -mmin -15 2>/dev/null)" ]; }
 tls_probe_ok() { # cert chain verifies against system CAs; --resolve avoids NAT hairpin
     local d="$1"
