@@ -20,12 +20,23 @@
 # it is never in this repo. systemd reads it as root before the privilege
 # drop; the caddy process only sees env vars, and the AppArmor profile
 # denies caddy any open() of the file itself.
+# UFW ARMING (live fact Nov 30 2026: bouncer had NO ufw package - the
+# first apply died at `ufw allow 80/tcp` with command-not-found): this
+# slice installs ufw and arms it with the fleet policy proven live on
+# desktop by ufw-desktop.sh (tailnet = trust boundary, interface-wide
+# allow, default deny incoming, ssh tailnet-only) plus the two WAN ports
+# this node exists to serve. LOCKOUT RITUAL: every allow lands BEFORE
+# enable, established sessions survive enable, and a NEW tailnet ssh
+# must be proven before closing the current session.
 source "$(dirname "$0")/common.sh"; require_root
 
 DOMAINS="flamingyak.com flamingyak.net flamingyak.org"
 DDNS_HOST="opac"
 PB_API="https://api.porkbun.com/api/json/v3"
 PB_ENV_FILE="/etc/ils/porkbun.env"
+# LAN default-route interface (the tailscale direct-connection port goes
+# on the LAN side, autodetected; same form as ufw-desktop.sh)
+LAN_IF="$(ip -4 route show default 2>/dev/null | awk '{print $5; exit}')"
 DDNS_CRON="*/5 * * * * root /usr/local/sbin/ils-ddns.sh >> /var/log/ils/ddns.log 2>&1"
 CADDY_URL="https://caddyserver.com/api/download?os=linux&arch=amd64&p=github.com/caddy-dns/porkbun"
 CADDY_VERSION="v2.11.9"
@@ -42,7 +53,7 @@ do_ "porkbun env file has key + secret" \
 
 # --- apply: everything below is idempotent; re-runs converge ---
 if [[ "$MODE" == "apply" ]]; then
-    apt-get install -y curl jq apparmor
+    apt-get install -y curl jq apparmor ufw
     id -u caddy >/dev/null 2>&1 || \
         useradd --system --home /var/lib/caddy --create-home --shell /usr/sbin/nologin caddy
     mkdir -p /etc/caddy /var/lib/caddy /var/log/ils
@@ -217,8 +228,21 @@ DDNS_EOF
     chmod +x /usr/local/sbin/ils-ddns.sh
     printf '%s\n' "$DDNS_CRON" > /etc/cron.d/ils-ddns
     chmod 644 /etc/cron.d/ils-ddns
-    ufw allow 80/tcp
-    ufw allow 443/tcp
+    # ufw arming, fleet policy: every allow lands BEFORE enable (ufw is
+    # idempotent; the interface rule is the proven-live 40-security.sh
+    # form); --force skips the disrupt-ssh prompt, established sessions
+    # survive enable (the lockout ritual still applies to NEW sessions).
+    if [[ -n "$LAN_IF" && "$LAN_IF" != "tailscale0" ]]; then
+        ufw allow in on "$LAN_IF" to any port 41641 proto udp comment 'tailscale direct connections'
+    fi
+    ufw default deny incoming
+    ufw default allow outgoing
+    ufw allow in on tailscale0 comment 'tailnet'
+    ufw allow out on tailscale0
+    ufw allow in on tailscale0 to any port 22 proto tcp comment 'ssh tailnet only'
+    ufw allow 80/tcp comment 'public TLS: http->https redirect (WAN)'
+    ufw allow 443/tcp comment 'public TLS termination (WAN)'
+    ufw --force enable
     # validate BEFORE arming the service (same env the unit will inject)
     do_ "caddy validate (pre-arm)" \
         bash -c "set -a; . $PB_ENV_FILE; set +a; /usr/local/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile"
@@ -288,8 +312,25 @@ do_ "caddy service enabled" systemctl is-enabled caddy
 do_ "caddy service active" systemctl is-active caddy
 do_ "port 80 listening" port_listening 80
 do_ "port 443 listening" port_listening 443
-do_ "ufw allows 80/tcp" ufw_allows 80
-do_ "ufw allows 443/tcp" ufw_allows 443
+# ufw posture (fleet policy, mirroring ufw-desktop.sh; needles are
+# apply-line substrings and parenthesized fragments - the live lessons:
+# `ufw show added` prints command syntax, and the defaults print as
+# "deny (incoming)" on ONE comma-separated line)
+do_ "ufw installed" dpkg -s ufw
+do_ "ufw active" bash -c 'ufw status | grep -q "Status: active"'
+do_ "default deny incoming" bash -c 'ufw status verbose | grep -q "deny (incoming)"'
+do_ "default allow outgoing" bash -c 'ufw status verbose | grep -q "allow (outgoing)"'
+do_ "tailnet trust boundary (interface-wide allow)" \
+    bash -c 'ufw show added | grep "in on tailscale0" | grep -v "to any port" | grep -q .'
+do_ "out on tailscale0 allowed" bash -c 'ufw show added | grep -q "allow out on tailscale0"'
+do_ "ssh 22 tailnet rule" bash -c 'ufw show added | grep -q "port 22 proto tcp"'
+if [[ -n "$LAN_IF" && "$LAN_IF" != "tailscale0" ]]; then
+    do_ "tailscale direct port open on $LAN_IF" bash -c 'ufw show added | grep -q "port 41641 proto udp"'
+else
+    log "no LAN default route found; skipping the tailscale direct-port rule (DERP-only tailnet)"
+fi
+do_ "WAN 80/tcp allowed" ufw_allows 80
+do_ "WAN 443/tcp allowed" ufw_allows 443
 do_ "AppArmor caddy profile enforced" aa_enforced
 do_ "DDNS updater present + executable" test -x /usr/local/sbin/ils-ddns.sh
 do_ "DDNS cron present (*/5, log redirect)" grep -qF "$DDNS_CRON" /etc/cron.d/ils-ddns
