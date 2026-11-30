@@ -1,83 +1,324 @@
 #!/usr/bin/env bash
-# DMZ edge node. Runs on bouncer. CGNAT test passed (DDNS + port-forward
-# branch confirmed final, Nov 24 2026). Router-side prerequisites are MANUAL
-# like LUKS: port-forward WAN 80+443 -> bouncer LAN IP, and create the A
-# record in Porkbun once. This script does the rest. Secrets (Porkbun API
-# key/secret) pre-staged at /etc/porkbun/, root-only, never in repo.
+# 90-bouncer.sh - public TLS termination node (bouncer). Runs DIRECTLY on
+# bouncer (no lxc; this is a different host from the container/ils pair).
+# Scope per design: bouncer is the ONLY node with public listeners (WAN
+# 80/443 -> router port-forward, proven from cellular); CenturyLink public
+# IP is DYNAMIC, so opac.<domain> A records are kept fresh by a Porkbun
+# API DDNS updater (cron */5, TTL 300); Caddy terminates TLS with DNS-01
+# (no inbound-80 ACME dependency); Phase 2 placeholder only - NO reverse
+# proxy to OPAC yet (respond body says so).
+# Grounded Nov 30 2026 against the Porkbun API v3 DNS reference
+# (porkbun.com/llms/dns) and the REAL custom Caddy build:
+#   - caddyserver.com/api/download?os=linux&arch=amd64&p=github.com/caddy-dns/porkbun
+#     serves a RAW static ELF binary (not a tarball), Caddy v2.11.9 with
+#     dns.providers.porkbun present (sandbox-verified: version, list-modules,
+#     and `caddy validate` on the exact Caddyfile staged below).
+#   - The download service builds the LATEST stable: the version below is a
+#     PIN, and apply FAILS on drift (consciously re-pin after review).
+# Secrets: /etc/ils/porkbun.env is hand-staged by Mark (root:root 600) and
+# lives ONLY on bouncer + the offline Mac copy in ~/Documents/recovery_codes;
+# it is never in this repo. systemd reads it as root before the privilege
+# drop; the caddy process only sees env vars, and the AppArmor profile
+# denies caddy any open() of the file itself.
 source "$(dirname "$0")/common.sh"; require_root
-DOMAIN="ils.marksdomain.example" # TODO: real record (placeholders here)
-IF_WAN="eno1"                    # TODO: bouncer's WAN-facing NIC
-# --- Porkbun DDNS updater: only updates when the address actually changed ---
-do_ "porkbun secrets staged" bash -c 'test -r /etc/porkbun/key -a -r /etc/porkbun/secret'
-if [[ "$MODE" == "apply" ]] && [[ ! -f /usr/local/sbin/porkbun-ddns.sh ]]; then
-    cat > /usr/local/sbin/porkbun-ddns.sh << 'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-PB=/etc/porkbun; DOM="__DOMAIN__"; HOST="__HOST__"; TTL=300
-key=$(cat $PB/key); sec=$(cat $PB/secret)
-wan=$(curl -fsS -4 https://api.ipify.org)
-cur=$(dig +short A $HOST.$DOM @8.8.8.8)
-[[ "$wan" == "$cur" ]] && exit 0 # no-op: watch-and-verify
-curl -fsS https://api.porkbun.com/api/json/v3/dns/edit \
--d "{\"apikey\":\"$key\",\"secretapikey\":\"$sec\",\"domain\":\"$DOM\",\"id\":\"$HOST\",\"type\":\"A\",\"name\":\"$HOST\",\"content\":\"$wan\",\"ttl\":\"$TTL\"}"
-EOF
-    sed -i "s/__DOMAIN__/${DOMAIN#*.}/; s/__HOST__/${DOMAIN%.*}/" /usr/local/sbin/porkbun-ddns.sh
-    chmod 700 /usr/local/sbin/porkbun-ddns.sh
-    cat > /etc/systemd/system/porkbun-ddns.service <<'EOF'
-[Unit]
-Description=Porkbun DDNS update (no-op unless WAN address changed)
-[Service]
-Type=oneshot
-ExecStart=/usr/local/sbin/porkbun-ddns.sh
-EOF
-    cat > /etc/systemd/system/porkbun-ddns.timer <<'EOF'
-[Unit]
-Description=Porkbun DDNS watch
-[Timer]
-OnCalendar=*:0/5
-[Install]
-WantedBy=timers.target
-EOF
-    systemctl daemon-reload && systemctl enable --now porkbun-ddns.timer
-fi
-do_ "ddns timer active" systemctl is-active porkbun-ddns.timer
-do_ "DNS resolves to this node" bash -c 'dig +short A "$0" | grep -q "$(tailscale ip -4)" || dig +short A "$0" | grep -q "$(curl -fsS -4 https://api.ipify.org)"' "$DOMAIN"
-# NOTE: that last check is health, not drift: DDNS propagation lags; alert on
-# sustained mismatch (alertmanager story, Phase 4), don't fail on minutes.
-# --- Caddy with the Porkbun DNS module (DNS-01, port 80 not needed for issuance) ---
-if [[ "$MODE" == "apply" ]] && ! command -v caddy >/dev/null; then
-    apt-get install -y xcaddy 2>/dev/null || go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest
-    xcaddy build --with github.com/caddy-dns/porkbun # TODO-verify module path
-    mv caddy /usr/local/bin/ && setcap 'cap_net_bind_service=+ep' /usr/local/bin/caddy
-fi
-do_ "caddy binary present" caddy version
-cat > /tmp/Caddyfile <<EOF
-$DOMAIN {
-    tls {
-        dns porkbun {env.PORKBUN_KEY} {env.PORKBUN_SECRET} # TODO-verify env syntax
+
+DOMAINS="flamingyak.com flamingyak.net flamingyak.org"
+DDNS_HOST="opac"
+PB_API="https://api.porkbun.com/api/json/v3"
+PB_ENV_FILE="/etc/ils/porkbun.env"
+DDNS_CRON="*/5 * * * * root /usr/local/sbin/ils-ddns.sh >> /var/log/ils/ddns.log 2>&1"
+CADDY_URL="https://caddyserver.com/api/download?os=linux&arch=amd64&p=github.com/caddy-dns/porkbun"
+CADDY_VERSION="v2.11.9"
+# Known-good sha256 of the Nov 30 2026 build of the pinned version
+# (advisory record; the VERSION check above is the enforced pin):
+CADDY_SHA256="4d146bd4b448346d0af0534f88367ec0fbb28da14b8c1799ffc48883979f0d1e"
+
+# --- pre-stage gates (both modes; a missing secret file must abort apply,
+# the same belt-and-suspenders order as the restic password file) ---
+do_ "porkbun env file staged, mode 600" \
+    bash -c "test -f $PB_ENV_FILE && [ \"\$(stat -c %a $PB_ENV_FILE)\" = \"600\" ]"
+do_ "porkbun env file has key + secret" \
+    bash -c "grep -q '^PORKBUN_API_KEY=' $PB_ENV_FILE && grep -q '^PORKBUN_API_SECRET_KEY=' $PB_ENV_FILE"
+
+# --- apply: everything below is idempotent; re-runs converge ---
+if [[ "$MODE" == "apply" ]]; then
+    apt-get install -y curl jq apparmor
+    id -u caddy >/dev/null 2>&1 || \
+        useradd --system --home /var/lib/caddy --create-home --shell /usr/sbin/nologin caddy
+    mkdir -p /etc/caddy /var/lib/caddy /var/log/ils
+    log "downloading caddy custom build ($CADDY_URL)"
+    curl -sL "$CADDY_URL" -o /usr/local/bin/caddy.new
+    chmod +x /usr/local/bin/caddy.new
+    if [ "$(/usr/local/bin/caddy.new version 2>/dev/null | awk '{print $1}')" != "$CADDY_VERSION" ]; then
+        rm -f /usr/local/bin/caddy.new
+        log "FAIL: caddy binary drift - download service ships newer than $CADDY_VERSION; review + re-pin"
+        exit 1
+    fi
+    /usr/local/bin/caddy.new list-modules 2>/dev/null | grep -q '^dns\.providers\.porkbun$' || {
+        rm -f /usr/local/bin/caddy.new
+        log "FAIL: custom build lacks the porkbun DNS module"
+        exit 1
     }
-    reverse_proxy container:8080 # over the tailnet, Caddy is the only public path
+    mv /usr/local/bin/caddy.new /usr/local/bin/caddy
+    log "caddy $CADDY_VERSION installed (sha256 $CADDY_SHA256 at pin time)"
+    cat > /etc/caddy/Caddyfile << 'CADDYFILE_EOF'
+# ILS bouncer TLS termination (Phase 1: placeholder, no upstream proxy).
+# DNS-01 via the porkbun module: issuance needs NO inbound port 80; port
+# 80 stays open only for the automatic HTTP->HTTPS redirect. Secrets
+# arrive as environment variables (systemd EnvironmentFile, read as root
+# before the privilege drop; the caddy process never opens
+# /etc/ils/porkbun.env - the AppArmor profile denies it outright).
+opac.flamingyak.com, opac.flamingyak.net, opac.flamingyak.org {
+	tls {
+		dns porkbun {
+			api_key {env.PORKBUN_API_KEY}
+			api_secret_key {env.PORKBUN_API_SECRET_KEY}
+		}
+	}
+	respond "ILS bouncer placeholder. Phase 2 will route to OPAC.\n" 200
 }
-EOF
-[[ "$MODE" == "apply" ]] && install -m 644 /tmp/Caddyfile /etc/caddy/Caddyfile && systemctl reload caddy 2>/dev/null || true
-do_ "caddy active" systemctl is-active caddy
-# --- fail2ban: caddy jail, default-deny input on WAN, tailnet free ---
-if [[ "$MODE" == "apply" ]]; then
-    cat > /etc/fail2ban/jail.d/caddy.conf <<'EOF'
-[caddy]
-enabled = true
-port = http,https
-filter = caddy
-backend = systemd[journalflags=-g] # TODO-verify: caddy journal filter
-maxretry = 5
-bantime = 1h
-EOF
+CADDYFILE_EOF
+    cat > /etc/systemd/system/caddy.service << 'UNIT_EOF'
+[Unit]
+Description=Caddy (ILS custom build, porkbun DNS-01)
+Documentation=https://caddyserver.com/docs/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=caddy
+Group=caddy
+# Cert storage under the service home (official-unit pattern); the
+# AppArmor profile scopes writes to /var/lib/caddy/** as well.
+Environment=XDG_DATA_HOME=/var/lib/caddy
+Environment=XDG_CONFIG_HOME=/var/lib/caddy
+# Read by systemd AS ROOT before the drop; caddy only inherits the vars.
+EnvironmentFile=/etc/ils/porkbun.env
+ExecStart=/usr/local/bin/caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+ExecReload=/usr/local/bin/caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+TimeoutStopSec=5s
+LimitNOFILE=1048576
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/caddy
+PrivateTmp=true
+PrivateDevices=true
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT_EOF
+    cat > /etc/apparmor.d/caddy << 'AA_EOF'
+#include <tunables/global>
+
+profile caddy /usr/local/bin/caddy {
+  #include <abstractions/base>
+  #include <abstractions/nameservice>
+
+  /usr/local/bin/caddy mr,
+
+  /etc/caddy/** r,
+  /etc/ssl/** r,
+  /var/lib/caddy/** rw,
+
+  # full network socket set: outbound TLS to api.porkbun.com + ACME,
+  # inbound 80/443, and resolver UDP (Go stdlib resolver).
+  network,
+
+  # bind 80/443 as the non-root caddy user (AmbientCapabilities)
+  capability net_bind_service,
+
+  # Belt-and-suspenders on the secret architecture: systemd injects the
+  # Porkbun key as env before the drop; caddy must NEVER open the file.
+  deny /etc/ils/porkbun.env rwkx,
+
+  # /tmp is a systemd PrivateTmp instance owned by caddy
+  owner /tmp/** rw,
+}
+AA_EOF
+    apparmor_parser -r /etc/apparmor.d/caddy
+    cat > /usr/local/sbin/ils-ddns.sh << 'DDNS_EOF'
+#!/usr/bin/env bash
+# Porkbun DDNS updater for the ILS public names (opac.<domain> x3).
+# Cron every 5 min (TTL 300 design target). API contract grounded against
+# the Porkbun v3 DNS reference (Nov 30 2026):
+#   POST {api}/ping                                -> {status, yourIp}
+#   POST {api}/dns/retrieveByNameType/{d}/A/opac    -> {status, records[]}
+#   POST {api}/dns/create/{d}     {name,type,content,ttl} -> {status,id}
+#   POST {api}/dns/editByNameType/{d}/A/opac {content,ttl} -> {status}
+# Auth: apikey/secretapikey in the JSON body. Writes may carry warnings[]
+# (advisory but load-bearing for us): nonempty warnings means the zone's
+# nameservers are NOT Porkbun's and the write changed nothing that
+# resolves - that is an honest FAIL, not a SUCCESS to log quietly.
+# Surgical by construction: only records named "opac" type "A" are read,
+# created or edited; nothing else in the zones is ever touched, and
+# deleteByNameType is never used by this updater.
+# Test hook: ILS_PB_API overrides the API base (rehearsal stubs); unset in
+# production, defaults to the real endpoint.
+set -euo pipefail
+PB_ENV=/etc/ils/porkbun.env
+test -r "$PB_ENV" || { echo "ils-ddns: missing $PB_ENV" >&2; exit 1; }
+set -a; . "$PB_ENV"; set +a
+: "${PORKBUN_API_KEY:?}" "${PORKBUN_API_SECRET_KEY:?}"
+PB_API="${ILS_PB_API:-https://api.porkbun.com/api/json/v3}"
+HOST=opac
+DOMAINS="flamingyak.com flamingyak.net flamingyak.org"
+TTL=300
+stamp() { date -Is; }
+req() { # req <path> [extra --arg/--argjson pairs...]
+    local path="$1"; shift
+    local body
+    body=$(jq -nc --arg apikey "$PORKBUN_API_KEY" --arg secretapikey "$PORKBUN_API_SECRET_KEY" \
+        "$@" '{apikey:$apikey, secretapikey:$secretapikey} + $ARGS.named')
+    curl -sS --max-time 30 -X POST "$PB_API/$path" -H 'Content-Type: application/json' -d "$body"
+}
+ip=$(req ping | jq -r '.yourIp // empty')
+test -n "$ip" || { echo "ils-ddns: ping returned no yourIp" >&2; exit 1; }
+echo "ils-ddns: $(stamp) public ip $ip"
+for d in $DOMAINS; do
+    recs=$(req "dns/retrieveByNameType/$d/A/$HOST")
+    st=$(echo "$recs" | jq -r '.status // empty')
+    [ "$st" = "SUCCESS" ] || { echo "ils-ddns: $d retrieve status=$st" >&2; echo "$recs" >&2; exit 1; }
+    n=$(echo "$recs" | jq '.records | length')
+    synced=$(echo "$recs" | jq -r --arg ip "$ip" '[.records[].content] | all(. == $ip)')
+    warn_of() { echo "$1" | jq -r '.warnings // [] | join("; ")'; }
+    if [ "$n" -eq 0 ]; then
+        ttlnote=" (ttl $TTL)"
+        resp=$(req "dns/create/$d" --arg name "$HOST" --arg type A --arg content "$ip" --argjson ttl "$TTL")
+        if [ "$(echo "$resp" | jq -r '.status // empty')" != "SUCCESS" ]; then
+            # Account TTL minimum may exceed 300: retry once with the
+            # account default (ttl omitted) and say so.
+            ttlnote=" (account-default ttl after $TTL rejected)"
+            resp=$(req "dns/create/$d" --arg name "$HOST" --arg type A --arg content "$ip")
+        fi
+        [ "$(echo "$resp" | jq -r '.status // empty')" = "SUCCESS" ] || { echo "ils-ddns: $d create failed" >&2; echo "$resp" >&2; exit 1; }
+        w=$(warn_of "$resp"); [ -z "$w" ] || { echo "ils-ddns: $d create WARNING: $w" >&2; exit 1; }
+        echo "ils-ddns: $(stamp) created $HOST.$d A $ip$ttlnote"
+    elif [ "$synced" = "true" ]; then
+        echo "ils-ddns: $(stamp) in-sync $HOST.$d A $ip ($n record(s))"
+    else
+        old=$(echo "$recs" | jq -r '.records[].content' | paste -sd, -)
+        ttlnote=" (ttl $TTL)"
+        resp=$(req "dns/editByNameType/$d/A/$HOST" --arg content "$ip" --argjson ttl "$TTL")
+        if [ "$(echo "$resp" | jq -r '.status // empty')" != "SUCCESS" ]; then
+            ttlnote=" (account-default ttl after $TTL rejected)"
+            resp=$(req "dns/editByNameType/$d/A/$HOST" --arg content "$ip")
+        fi
+        [ "$(echo "$resp" | jq -r '.status // empty')" = "SUCCESS" ] || { echo "ils-ddns: $d edit failed" >&2; echo "$resp" >&2; exit 1; }
+        w=$(warn_of "$resp"); [ -z "$w" ] || { echo "ils-ddns: $d edit WARNING: $w" >&2; exit 1; }
+        echo "ils-ddns: $(stamp) updated $HOST.$d A $ip (was $old)$ttlnote"
+    fi
+done
+DDNS_EOF
+    chmod +x /usr/local/sbin/ils-ddns.sh
+    printf '%s\n' "$DDNS_CRON" > /etc/cron.d/ils-ddns
+    chmod 644 /etc/cron.d/ils-ddns
+    ufw allow 80/tcp
+    ufw allow 443/tcp
+    # validate BEFORE arming the service (same env the unit will inject)
+    do_ "caddy validate (pre-arm)" \
+        bash -c "set -a; . $PB_ENV_FILE; set +a; /usr/local/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile"
+    systemctl daemon-reload
+    systemctl enable caddy
+    systemctl restart caddy
 fi
-do_ "fail2ban caddy jail" test -f /etc/fail2ban/jail.d/caddy.conf
+
+# --- helper functions used by do_ checks (run on THIS host) ---
+pb_var() { bash -c "set -a; . '$PB_ENV_FILE'; set +a; printf '%s' \"\${$1:-}\""; }
+pb_post() { # pb_post <path> [extra --arg/--argjson pairs...]
+    local path="$1"; shift
+    local body
+    body=$(jq -nc --arg apikey "$(pb_var PORKBUN_API_KEY)" --arg secretapikey "$(pb_var PORKBUN_API_SECRET_KEY)" \
+        "$@" '{apikey:$apikey, secretapikey:$secretapikey} + $ARGS.named')
+    curl -sS --max-time 30 -X POST "$PB_API/$path" -H 'Content-Type: application/json' -d "$body"
+}
+pb_ping_ok() {
+    [ "$(pb_post ping | jq -r '.status // empty')" = "SUCCESS" ]
+}
+pb_record_synced() { # pb_record_synced <domain>
+    local d="$1" ip recs
+    ip=$(pb_post ping | jq -r '.yourIp // empty')
+    [ -n "$ip" ] || return 1
+    recs=$(pb_post "dns/retrieveByNameType/$d/A/$DDNS_HOST")
+    [ "$(echo "$recs" | jq -r '.status // empty')" = "SUCCESS" ] || return 1
+    [ "$(echo "$recs" | jq '.records | length')" -ge 1 ] || return 1
+    [ "$(echo "$recs" | jq -r --arg ip "$ip" '[.records[].content] | all(. == $ip)')" = "true" ]
+}
+caddy_version_ok() {
+    [ "$(/usr/local/bin/caddy version 2>/dev/null | awk '{print $1}')" = "$CADDY_VERSION" ]
+}
+caddy_module_ok() {
+    /usr/local/bin/caddy list-modules 2>/dev/null | grep -q '^dns\.providers\.porkbun$'
+}
+caddyfile_ok() {
+    local d
+    for d in $DOMAINS; do grep -q "$DDNS_HOST.$d" /etc/caddy/Caddyfile || return 1; done
+    grep -q "dns porkbun" /etc/caddy/Caddyfile
+}
+caddy_validate_ok() {
+    bash -c "set -a; . '$PB_ENV_FILE'; set +a; /usr/local/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile" >/dev/null 2>&1
+}
+port_listening() { ss -ltn | grep -q ":$1 "; }
+ufw_allows() { ufw status | grep -qE "^$1/tcp[[:space:]]+ALLOW"; }
+aa_enforced() { aa-status 2>/dev/null | grep -q "/usr/local/bin/caddy (enforce)"; }
+ddns_fresh_ok() { test -s /var/log/ils/ddns.log && [ -n "$(find /var/log/ils/ddns.log -mmin -15 2>/dev/null)" ]; }
+tls_probe_ok() { # cert chain verifies against system CAs; --resolve avoids NAT hairpin
+    local d="$1"
+    curl -sS --max-time 15 --resolve "$DDNS_HOST.$d:443:127.0.0.1" "https://$DDNS_HOST.$d/" 2>/dev/null \
+        | grep -q "ILS bouncer placeholder"
+}
+
+# --- checks (both modes) ---
+do_ "curl installed" curl --version
+do_ "jq installed" jq --version
+do_ "porkbun ping answers SUCCESS (live)" pb_ping_ok
+for d in $DOMAINS; do
+    do_ "$DDNS_HOST.$d A record synced to current public IP" pb_record_synced "$d"
+done
+do_ "caddy binary version is pinned $CADDY_VERSION" caddy_version_ok
+do_ "caddy carries porkbun DNS module" caddy_module_ok
+do_ "caddy user exists" id -u caddy
+do_ "Caddyfile staged with all three names + porkbun DNS" caddyfile_ok
+do_ "caddy validate passes" caddy_validate_ok
+do_ "caddy service enabled" systemctl is-enabled caddy
+do_ "caddy service active" systemctl is-active caddy
+do_ "port 80 listening" port_listening 80
+do_ "port 443 listening" port_listening 443
+do_ "ufw allows 80/tcp" ufw_allows 80
+do_ "ufw allows 443/tcp" ufw_allows 443
+do_ "AppArmor caddy profile enforced" aa_enforced
+do_ "DDNS updater present + executable" test -x /usr/local/sbin/ils-ddns.sh
+do_ "DDNS cron present (*/5, log redirect)" grep -qF "$DDNS_CRON" /etc/cron.d/ils-ddns
+do_ "ddns log fresh (cron alive)" ddns_fresh_ok
+for d in $DOMAINS; do
+    do_ "$DDNS_HOST.$d TLS termination probe (real cert, local resolve)" tls_probe_ok "$d"
+done
+
+# --- immediate evidence (apply only): the DNS records land NOW, the cert
+# is issued NOW (DNS-01 needs no inbound 80), and all three names are
+# probed through real TLS handshakes before the run reports success. ---
 if [[ "$MODE" == "apply" ]]; then
-    ufw allow in on "$IF_WAN" to any port 80 proto tcp comment 'http redirect'
-    ufw allow in on "$IF_WAN" to any port 443 proto tcp comment 'https only path'
-    ufw --force enable
+    /usr/local/sbin/ils-ddns.sh
+    log "waiting for TLS listener (DNS-01 issuance, up to ~90s)"
+    probed=""
+    for i in $(seq 1 45); do
+        if curl -sS --max-time 5 --resolve "$DDNS_HOST.flamingyak.com:443:127.0.0.1" \
+            "https://$DDNS_HOST.flamingyak.com/" >/dev/null 2>&1; then probed=1; break; fi
+        sleep 2
+    done
+    if [ -z "$probed" ]; then
+        log "FAIL: HTTPS probe did not come up; last caddy logs:"
+        journalctl -u caddy --no-pager -n 20 >&2 || true
+        exit 1
+    fi
+    for d in $DOMAINS; do
+        echo "--- https://$DDNS_HOST.$d/ (cert chain verified against system CAs)"
+        curl -sS --max-time 15 --resolve "$DDNS_HOST.$d:443:127.0.0.1" "https://$DDNS_HOST.$d/" || true
+    done
+    journalctl -u caddy --no-pager 2>/dev/null | grep -i "certificate obtained" | tail -5 || true
 fi
-do_ "ufw WAN allows only 80/443" bash -c 'ufw status | grep -v tailscale0 | grep -E "80|443"'
 finish
