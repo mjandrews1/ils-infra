@@ -53,7 +53,11 @@ do_ "porkbun env file has key + secret" \
 
 # --- apply: everything below is idempotent; re-runs converge ---
 if [[ "$MODE" == "apply" ]]; then
-    apt-get install -y curl jq apparmor ufw cron
+    # --no-install-recommends: cron's only dependency chain difference is
+    # an MTA (mail-transport-agent) as a RECOMMENDED package; the fleet has
+    # no MTAs by design (the Nov 30 cron-invisibility lesson), and every
+    # cron line in this slice redirects to a log file instead.
+    apt-get install -y --no-install-recommends curl jq apparmor ufw cron
     id -u caddy >/dev/null 2>&1 || \
         useradd --system --home /var/lib/caddy --create-home --shell /usr/sbin/nologin caddy
     mkdir -p /etc/caddy /var/lib/caddy /var/log/ils
@@ -347,11 +351,15 @@ caddy_validate_ok() {
 }
 port_listening() { ss -ltn | grep -q ":$1 "; }
 ufw_allows() { ufw status | grep -qE "^$1/tcp[[:space:]]+ALLOW"; }
-# aa-status lists the profile NAME ("caddy"), not the attachment path -
-# the first needle grepped for the path and drifted while the profile was
-# enforced the whole time (found live Nov 30 2026, attempt 4). Tolerant
-# needle: any caddy line in enforce mode (complain lines do not match).
-aa_enforced() { aa-status 2>/dev/null | grep "caddy" | grep -q "enforce"; }
+# AppArmor 5's aa-status lists profile NAMES with modes only in section
+# headers/counts - no single line ever says "caddy ... enforce", which bit
+# two needles in a row (live Nov 30 2026, attempts 4+5). The honest needle
+# reads the KERNEL's own profile table, which prints "caddy (enforce)"
+# exactly (live-grounded), and the process-attachment check encodes the
+# aa-status evidence line "/usr/local/bin/caddy (57510) caddy": the
+# profile is not just loaded, the RUNNING process is confined under it.
+aa_enforced() { grep -q "^caddy (enforce)$" /sys/kernel/security/apparmor/profiles; }
+caddy_confined() { aa-status 2>/dev/null | grep -qE "^/usr/local/bin/caddy \([0-9]+\) caddy$"; }
 ddns_fresh_ok() { test -s /var/log/ils/ddns.log && [ -n "$(find /var/log/ils/ddns.log -mmin -15 2>/dev/null)" ]; }
 tls_probe_ok() { # cert chain verifies against system CAs; --resolve avoids NAT hairpin
     local d="$1"
@@ -394,7 +402,8 @@ else
 fi
 do_ "WAN 80/tcp allowed" ufw_allows 80
 do_ "WAN 443/tcp allowed" ufw_allows 443
-do_ "AppArmor caddy profile enforced" aa_enforced
+do_ "AppArmor caddy profile enforced (kernel table)" aa_enforced
+do_ "caddy process confined under profile (live attachment)" caddy_confined
 do_ "DDNS updater present + executable" test -x /usr/local/sbin/ils-ddns.sh
 # cron DAEMON active: the cron.d FILE existed since attempt 2 but the
 # daemon never ran the line (live fact Nov 30 2026: exactly one hour
