@@ -53,7 +53,7 @@ do_ "porkbun env file has key + secret" \
 
 # --- apply: everything below is idempotent; re-runs converge ---
 if [[ "$MODE" == "apply" ]]; then
-    apt-get install -y curl jq apparmor ufw
+    apt-get install -y curl jq apparmor ufw cron
     id -u caddy >/dev/null 2>&1 || \
         useradd --system --home /var/lib/caddy --create-home --shell /usr/sbin/nologin caddy
     mkdir -p /etc/caddy /var/lib/caddy /var/log/ils
@@ -347,7 +347,11 @@ caddy_validate_ok() {
 }
 port_listening() { ss -ltn | grep -q ":$1 "; }
 ufw_allows() { ufw status | grep -qE "^$1/tcp[[:space:]]+ALLOW"; }
-aa_enforced() { aa-status 2>/dev/null | grep -q "/usr/local/bin/caddy (enforce)"; }
+# aa-status lists the profile NAME ("caddy"), not the attachment path -
+# the first needle grepped for the path and drifted while the profile was
+# enforced the whole time (found live Nov 30 2026, attempt 4). Tolerant
+# needle: any caddy line in enforce mode (complain lines do not match).
+aa_enforced() { aa-status 2>/dev/null | grep "caddy" | grep -q "enforce"; }
 ddns_fresh_ok() { test -s /var/log/ils/ddns.log && [ -n "$(find /var/log/ils/ddns.log -mmin -15 2>/dev/null)" ]; }
 tls_probe_ok() { # cert chain verifies against system CAs; --resolve avoids NAT hairpin
     local d="$1"
@@ -392,6 +396,13 @@ do_ "WAN 80/tcp allowed" ufw_allows 80
 do_ "WAN 443/tcp allowed" ufw_allows 443
 do_ "AppArmor caddy profile enforced" aa_enforced
 do_ "DDNS updater present + executable" test -x /usr/local/sbin/ils-ddns.sh
+# cron DAEMON active: the cron.d FILE existed since attempt 2 but the
+# daemon never ran the line (live fact Nov 30 2026: exactly one hour
+# between two tee'd apply runs, ZERO cron lines in ddns.log; bouncer is a
+# minimized image and cron was not in its package set; the file-presence
+# check alone proved nothing about execution - the invisibility lesson in
+# miniature).
+do_ "cron daemon active" systemctl is-active cron
 do_ "DDNS cron present (*/5, log redirect)" grep -qF "$DDNS_CRON" /etc/cron.d/ils-ddns
 do_ "ddns log fresh (cron alive)" ddns_fresh_ok
 for d in $DOMAINS; do
