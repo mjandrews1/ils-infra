@@ -86,7 +86,9 @@ opac.flamingyak.com, opac.flamingyak.net, opac.flamingyak.org {
 			api_secret_key {env.PORKBUN_API_SECRET_KEY}
 		}
 	}
-	respond "ILS bouncer placeholder. Phase 2 will route to OPAC.\n" 200
+	# (No \n escape: Caddyfile quoted strings pass it through literally -
+	# found live Nov 30 2026, the probe body served "OPAC.\n" verbatim.)
+	respond "ILS bouncer placeholder. Phase 2 will route to OPAC." 200
 }
 CADDYFILE_EOF
     cat > /etc/systemd/system/caddy.service << 'UNIT_EOF'
@@ -284,24 +286,50 @@ fi
 
 # --- helper functions used by do_ checks (run on THIS host) ---
 pb_var() { bash -c "set -a; . '$PB_ENV_FILE'; set +a; printf '%s' \"\${$1:-}\""; }
+# pb_post: POST with retry (3 attempts, 2s backoff) on transport failure
+# OR non-JSON response. Live fact, attempt 3 (Nov 30 2026): one response
+# in a 7-call burst came back non-JSON and jq died mid-check - a
+# transient must not fail a verification sweep. Returns 0 on a JSON
+# response; after 3 failures prints the last body and returns 1 (the
+# caller's check then fails honestly, with the body in the evidence).
 pb_post() { # pb_post <path> [extra --arg/--argjson pairs...]
     local path="$1"; shift
-    local body
+    local body out i
     body=$(jq -nc --arg apikey "$(pb_var PORKBUN_API_KEY)" --arg secretapikey "$(pb_var PORKBUN_API_SECRET_KEY)" \
         "$@" '{apikey:$apikey, secretapikey:$secretapikey} + $ARGS.named')
-    curl -sS --max-time 30 -X POST "$PB_API/$path" -H 'Content-Type: application/json' -d "$body"
+    out=""
+    for i in 1 2 3; do
+        if out=$(curl -sS --max-time 30 -X POST "$PB_API/$path" -H 'Content-Type: application/json' -d "$body" 2>/dev/null); then
+            if printf '%s' "$out" | jq -e . >/dev/null 2>&1; then printf '%s\n' "$out"; return 0; fi
+            log "porkbun non-JSON response on $path (attempt $i), backing off"
+        else
+            log "porkbun transport failure on $path (attempt $i), backing off"
+        fi
+        sleep 2
+    done
+    printf '%s\n' "$out"
+    return 1
 }
 pb_ping_ok() {
-    [ "$(pb_post ping | jq -r '.status // empty')" = "SUCCESS" ]
+    [ "$(pb_post ping | jq -r '.status // empty' 2>/dev/null)" = "SUCCESS" ]
+}
+# One ping per run (the per-domain checks used to re-ping each time;
+# fewer calls = a smaller burst into Porkbun's edge).
+PB_MYIP=""
+pb_ip() {
+    if [[ -z "$PB_MYIP" ]]; then
+        PB_MYIP=$(pb_post ping | jq -r '.yourIp // empty' 2>/dev/null) || PB_MYIP=""
+    fi
+    printf '%s' "$PB_MYIP"
 }
 pb_record_synced() { # pb_record_synced <domain>
     local d="$1" ip recs
-    ip=$(pb_post ping | jq -r '.yourIp // empty')
+    ip=$(pb_ip) || return 1
     [ -n "$ip" ] || return 1
-    recs=$(pb_post "dns/retrieveByNameType/$d/A/$DDNS_HOST")
-    [ "$(echo "$recs" | jq -r '.status // empty')" = "SUCCESS" ] || return 1
-    [ "$(echo "$recs" | jq '.records | length')" -ge 1 ] || return 1
-    [ "$(echo "$recs" | jq -r --arg ip "$ip" '[.records[].content] | all(. == $ip)')" = "true" ]
+    recs=$(pb_post "dns/retrieveByNameType/$d/A/$DDNS_HOST" 2>/dev/null) || return 1
+    [ "$(echo "$recs" | jq -r '.status // empty' 2>/dev/null)" = "SUCCESS" ] || return 1
+    [ "$(echo "$recs" | jq '.records | length' 2>/dev/null)" -ge 1 ] || return 1
+    [ "$(echo "$recs" | jq -r --arg ip "$ip" '[.records[].content] | all(. == $ip)' 2>/dev/null)" = "true" ]
 }
 caddy_version_ok() {
     [ "$(/usr/local/bin/caddy version 2>/dev/null | awk '{print $1}')" = "$CADDY_VERSION" ]
