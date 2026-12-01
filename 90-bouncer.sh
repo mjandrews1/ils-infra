@@ -292,9 +292,19 @@ DDNS_EOF
     ufw allow 80/tcp comment 'public TLS: http->https redirect (WAN)'
     ufw allow 443/tcp comment 'public TLS termination (WAN)'
     ufw --force enable
-    # validate BEFORE arming the service (same env the unit will inject)
-    do_ "caddy validate (pre-arm)" \
-        bash -c "set -a; . $PB_ENV_FILE; set +a; /usr/local/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile"
+    # validate BEFORE arming the service (same env the unit will inject).
+    # LIVE LESSON Dec 1 2026: run it AS THE CADDY USER. A root-run
+    # validate is confined by the AppArmor profile too (profiles attach
+    # to the binary, not the user), and the profile denies
+    # CAP_DAC_OVERRIDE/CAP_DAC_READ_SEARCH, so root cannot open the
+    # caddy-owned 750 dir / 640 sink the way the service (User=caddy)
+    # can - the kernel audit lines proved exactly that capability pair.
+    # Running as caddy validates the EXACT DAC context the unit runs
+    # under (stricter, not looser). /usr/bin/env carries the secrets
+    # past sudo's env policy: the caddy process sees only the two vars,
+    # never the env file itself.
+    do_ "caddy validate (pre-arm, as caddy)" \
+        bash -c "set -a; . $PB_ENV_FILE; set +a; sudo -u caddy env PORKBUN_API_KEY=\"\$PORKBUN_API_KEY\" PORKBUN_API_SECRET_KEY=\"\$PORKBUN_API_SECRET_KEY\" /usr/local/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile"
     systemctl daemon-reload
     systemctl enable caddy
     systemctl restart caddy
@@ -429,7 +439,9 @@ caddyfile_ok() {
     grep -q "dns porkbun" /etc/caddy/Caddyfile
 }
 caddy_validate_ok() {
-    bash -c "set -a; . '$PB_ENV_FILE'; set +a; /usr/local/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile" >/dev/null 2>&1
+    # as caddy, see pre-arm comment: root-run validate cannot DAC-override
+    # into the caddy-owned sink under the profile
+    bash -c "set -a; . '$PB_ENV_FILE'; set +a; sudo -u caddy env PORKBUN_API_KEY=\"\$PORKBUN_API_KEY\" PORKBUN_API_SECRET_KEY=\"\$PORKBUN_API_SECRET_KEY\" /usr/local/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile" >/dev/null 2>&1
 }
 port_listening() { ss -ltn | grep -q ":$1 "; }
 ufw_allows() { ufw status | grep -qE "^$1/tcp[[:space:]]+ALLOW"; }
