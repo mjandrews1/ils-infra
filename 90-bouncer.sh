@@ -5,8 +5,12 @@
 # 80/443 -> router port-forward, proven from cellular); CenturyLink public
 # IP is DYNAMIC, so opac.<domain> A records are kept fresh by a Porkbun
 # API DDNS updater (cron */5, TTL 300); Caddy terminates TLS with DNS-01
-# (no inbound-80 ACME dependency); Phase 2 placeholder only - NO reverse
-# proxy to OPAC yet (respond body says so).
+# (no inbound-80 ACME dependency). Serving slice (Dec 1 2026): /opac/* is
+# reverse-proxied to the ils guest OPAC over the tailnet (guest IP
+# resolved at apply time and baked literally into the Caddyfile - re-run
+# this script if the guest's tailnet IP ever changes); EVERYTHING else,
+# including every /staff/* path, answers 404 at the edge - a hard route
+# boundary: no WAN path ever reaches the staff routes (tailnet-only).
 # Grounded Nov 30 2026 against the Porkbun API v3 DNS reference
 # (porkbun.com/llms/dns) and the REAL custom Caddy build:
 #   - caddyserver.com/api/download?os=linux&arch=amd64&p=github.com/caddy-dns/porkbun
@@ -37,9 +41,11 @@
 # JSON with "ts":<float epoch> first and "remote_ip" BEFORE "status";
 # the staged failregex + datepattern "ts":{EPOCH} scored 4/4 date hits,
 # 2/2 correct matches on real 401/403 lines, and 0 false positives on
-# 200s. 401/403 ONLY by design: until Phase 2 every path answers 200,
-# so organic traffic cannot trip the filter; 404s are deliberately NOT
-# matched (shared-NAT users hitting dead links once real routes exist).
+# 200s. 401/403 ONLY by design: /opac/* never authenticates and /staff/*
+# never leaves the tailnet (404 at the edge), so the PUBLIC chain still
+# cannot produce organic 401/403 - the jail stays armed for the day a
+# public auth surface exists; 404s are deliberately NOT matched
+# (shared-NAT users hitting dead links now that real routes exist).
 # fail2ban installs with --no-install-recommends (fleet no-MTA policy;
 # no python3-pyinotify/python3-systemd), so the jail pins
 # backend=polling for a deterministic backend choice. Ban action is the
@@ -57,6 +63,11 @@ PB_ENV_FILE="/etc/ils/porkbun.env"
 # on the LAN side, autodetected; same form as ufw-desktop.sh)
 LAN_IF="$(ip -4 route show default 2>/dev/null | awk '{print $5; exit}')"
 DDNS_CRON="*/5 * * * * root /usr/local/sbin/ils-ddns.sh >> /var/log/ils/ddns.log 2>&1"
+# ils guest tailscale IP (the OPAC upstream): resolved ON THIS NODE from
+# the tailnet itself at apply time and baked literally below. (.Peer is
+# an object in current tailscale builds; `values` covers the array shape
+# too, and head -1 keeps one answer deterministic.)
+ILS_GUEST_IP="$(tailscale status --json 2>/dev/null | jq -r '(.Peer // {}) | values | map(select(.HostName=="ils")) | .[0].TailscaleIPs[0] // empty' | head -1)"
 CADDY_URL="https://caddyserver.com/api/download?os=linux&arch=amd64&p=github.com/caddy-dns/porkbun"
 CADDY_VERSION="v2.11.9"
 # Known-good sha256 of the Nov 30 2026 build of the pinned version
@@ -130,11 +141,28 @@ opac.flamingyak.com, opac.flamingyak.net, opac.flamingyak.org {
 		}
 		format json
 	}
-	# (No \n escape: Caddyfile quoted strings pass it through literally -
-	# found live Nov 30 2026, the probe body served "OPAC.\n" verbatim.)
-	respond "ILS bouncer placeholder. Phase 2 will route to OPAC." 200
+	# Public anonymous surface (serving slice, Dec 1 2026): OPAC routes
+	# only, proxied to the ils guest over the tailnet. Two mutually
+	# exclusive handle blocks: the @public proxy, and a bare fallback
+	# that answers 404 AT THE EDGE for everything else - no WAN path
+	# ever reaches /staff/* (tailnet-only by design).
+	@public path /opac/*
+	handle @public {
+		reverse_proxy http://__ILS_GUEST_IP__:8080
+	}
+	handle {
+		respond "Not Found" 404
+	}
 }
 CADDYFILE_EOF
+    # Bake the resolved guest IP into the staged Caddyfile (the heredoc
+    # above stays fully quoted; one deterministic substitution).
+    if [[ -z "$ILS_GUEST_IP" ]]; then
+        log "FAIL: cannot resolve the ils guest tailscale IP (tailscale status --json)"
+        exit 1
+    fi
+    sed -i "s/__ILS_GUEST_IP__/$ILS_GUEST_IP/" /etc/caddy/Caddyfile
+    log "Caddyfile staged: /opac/* -> http://$ILS_GUEST_IP:8080, all else 404 at the edge"
     cat > /etc/systemd/system/caddy.service << 'UNIT_EOF'
 [Unit]
 Description=Caddy (ILS custom build, porkbun DNS-01)
@@ -441,6 +469,9 @@ caddyfile_ok() {
     local d
     for d in $DOMAINS; do grep -q "$DDNS_HOST.$d" /etc/caddy/Caddyfile || return 1; done
     grep -q "dns porkbun" /etc/caddy/Caddyfile
+    grep -q '@public path /opac/\*' /etc/caddy/Caddyfile
+    grep -q "reverse_proxy http://" /etc/caddy/Caddyfile
+    grep -q 'respond "Not Found" 404' /etc/caddy/Caddyfile
 }
 caddy_validate_ok() {
     # as caddy, see pre-arm comment: root-run validate cannot DAC-override
@@ -514,8 +545,11 @@ f2b_teeth_ok() {
 }
 tls_probe_ok() { # cert chain verifies against system CAs; --resolve avoids NAT hairpin
     local d="$1"
+    # Serving slice: "/" answers the edge 404 body (the placeholder 200
+    # is gone); the probe asserts BOTH the TLS chain and the route
+    # boundary in one line.
     curl -sS --max-time 15 --resolve "$DDNS_HOST.$d:443:127.0.0.1" "https://$DDNS_HOST.$d/" 2>/dev/null \
-        | grep -q "ILS bouncer placeholder"
+        | grep -q "Not Found"
 }
 
 # --- checks (both modes) ---
