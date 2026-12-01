@@ -28,6 +28,25 @@
 # this node exists to serve. LOCKOUT RITUAL: every allow lands BEFORE
 # enable, established sessions survive enable, and a NEW tailnet ssh
 # must be proven before closing the current session.
+# FAIL2BAN (Nov 30 2026 hardening increment): bouncer is now PUBLICLY
+# reachable (router forwards proven live from three external vantage
+# points), so the caddy jail below stands guard on the Caddy JSON
+# access log. Grounded in the rehearsal sandbox against the PINNED
+# binary itself (real curl requests through the real v2.11.9 build) and
+# fail2ban-regex 1.1.0 from upstream source: line shape is single-line
+# JSON with "ts":<float epoch> first and "remote_ip" BEFORE "status";
+# the staged failregex + datepattern "ts":{EPOCH} scored 4/4 date hits,
+# 2/2 correct matches on real 401/403 lines, and 0 false positives on
+# 200s. 401/403 ONLY by design: until Phase 2 every path answers 200,
+# so organic traffic cannot trip the filter; 404s are deliberately NOT
+# matched (shared-NAT users hitting dead links once real routes exist).
+# fail2ban installs with --no-install-recommends (fleet no-MTA policy;
+# no python3-pyinotify/python3-systemd), so the jail pins
+# backend=polling for a deterministic backend choice. Ban action is the
+# stock ufw action (ban = ufw prepend reject from <ip>, unban = ufw
+# delete). TEETH CHECK: both modes do a live ban/unban round-trip with
+# TEST-NET-1 192.0.2.66 (ban, expect the ufw rule, unban, expect it
+# gone; converges to zero firewall delta).
 source "$(dirname "$0")/common.sh"; require_root
 
 DOMAINS="flamingyak.com flamingyak.net flamingyak.org"
@@ -57,10 +76,19 @@ if [[ "$MODE" == "apply" ]]; then
     # an MTA (mail-transport-agent) as a RECOMMENDED package; the fleet has
     # no MTAs by design (the Nov 30 cron-invisibility lesson), and every
     # cron line in this slice redirects to a log file instead.
-    apt-get install -y --no-install-recommends curl jq apparmor ufw cron
+    apt-get install -y --no-install-recommends curl jq apparmor ufw cron fail2ban
     id -u caddy >/dev/null 2>&1 || \
         useradd --system --home /var/lib/caddy --create-home --shell /usr/sbin/nologin caddy
     mkdir -p /etc/caddy /var/lib/caddy /var/log/ils
+    # caddy-owned log dir, the fail2ban jail input (hardening increment,
+    # Nov 30 2026): caddy needs dir write for its file sink + rotation
+    # renames; fail2ban (root) only reads; 750 keeps other local users
+    # out of traffic data. File pre-created caddy:caddy 640 so the jail
+    # never starts against a missing logpath.
+    install -d -o caddy -g caddy -m 750 /var/log/caddy
+    touch /var/log/caddy/access.log
+    chown caddy:caddy /var/log/caddy/access.log
+    chmod 640 /var/log/caddy/access.log
     log "downloading caddy custom build ($CADDY_URL)"
     curl -sL "$CADDY_URL" -o /usr/local/bin/caddy.new
     chmod +x /usr/local/bin/caddy.new
@@ -89,6 +117,18 @@ opac.flamingyak.com, opac.flamingyak.net, opac.flamingyak.org {
 			api_key {env.PORKBUN_API_KEY}
 			api_secret_key {env.PORKBUN_API_SECRET_KEY}
 		}
+	}
+	# Access log = the fail2ban jail input (hardening increment, Nov 30
+	# 2026): JSON lines grounded against this exact binary; Caddy owns
+	# rotation (10mb x 3); the jail's polling backend re-reads by path,
+	# so a roll costs at most one poll cycle of visibility (~1s,
+	# accepted).
+	log {
+		output file /var/log/caddy/access.log {
+			roll_size 10mb
+			roll_keep 3
+		}
+		format json
 	}
 	# (No \n escape: Caddyfile quoted strings pass it through literally -
 	# found live Nov 30 2026, the probe body served "OPAC.\n" verbatim.)
@@ -120,7 +160,9 @@ CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/caddy
+# /var/log/caddy = the access-log sink (fail2ban input, hardening
+# increment Nov 30 2026); caddy owns dir + file, AppArmor scopes it.
+ReadWritePaths=/var/lib/caddy /var/log/caddy
 PrivateTmp=true
 PrivateDevices=true
 Restart=on-failure
@@ -141,6 +183,7 @@ profile caddy /usr/local/bin/caddy {
   /etc/caddy/** r,
   /etc/ssl/** r,
   /var/lib/caddy/** rw,
+  /var/log/caddy/** rw,
 
   # full network socket set: outbound TLS to api.porkbun.com + ACME,
   # inbound 80/443, and resolver UDP (Go stdlib resolver).
@@ -255,6 +298,43 @@ DDNS_EOF
     systemctl daemon-reload
     systemctl enable caddy
     systemctl restart caddy
+    # --- fail2ban: Caddy JSON access-log jail (public-80/443 hardening
+    # increment, Nov 30 2026). Heredoc-staged so the repo owns the exact
+    # bytes (same pattern as the Caddyfile/unit/profile). Restart AFTER
+    # staging so one restart loads filter + jail; idempotent re-apply. ---
+    cat > /etc/fail2ban/filter.d/caddy.conf << 'F2B_FILTER_EOF'
+# fail2ban filter: Caddy v2.11.9 JSON access log (90-bouncer.sh slice).
+# Line shape grounded against the pinned custom build itself (rehearsal
+# sandbox, real binary, real requests): single-line JSON; "ts":<float
+# epoch> near line start; "remote_ip":"<addr>" inside the request object
+# BEFORE "status":<int>. Only 401/403 count: until Phase 2 every path
+# answers 200, so organic traffic cannot trip this filter BY DESIGN.
+[Definition]
+failregex = ^.*"remote_ip":"<HOST>".*"status":40[13].*$
+datepattern = "ts":{EPOCH}
+F2B_FILTER_EOF
+    cat > /etc/fail2ban/jail.d/ils-caddy.local << 'F2B_JAIL_EOF'
+# fail2ban jail: caddy (90-bouncer.sh slice, Nov 30 2026).
+# backend=polling is pinned deliberately: the fleet installs with
+# --no-install-recommends (no MTA, no python3-pyinotify/python3-systemd
+# bindings), and polling makes the backend choice deterministic. ufw is
+# the stock banaction: ban = ufw prepend reject from <ip>, unban = ufw
+# delete. ignoreip covers loopback, the LAN (hairpin NAT appears as the
+# router's LAN IP), and the tailnet CGNAT range. 5 failures in 60s -> 1h.
+[caddy]
+enabled = true
+filter = caddy
+logpath = /var/log/caddy/access.log
+backend = polling
+usedns = no
+maxretry = 5
+findtime = 60
+bantime = 3600
+ignoreip = 127.0.0.1/8 ::1 192.168.0.0/24 100.64.0.0/10
+banaction = ufw
+F2B_JAIL_EOF
+    systemctl enable fail2ban
+    systemctl restart fail2ban
 fi
 
 # --- immediate evidence (apply only, BEFORE the checks: the A-record and
@@ -286,6 +366,8 @@ if [[ "$MODE" == "apply" ]]; then
         curl -sS --max-time 15 --resolve "$DDNS_HOST.$d:443:127.0.0.1" "https://$DDNS_HOST.$d/" || true
     done
     journalctl -u caddy --no-pager 2>/dev/null | grep -i "certificate obtained" | tail -5 || true
+    echo "--- fail2ban caddy jail (expect: 0 banned; local probes are 200s from 127.0.0.1, ignored by design)"
+    fail2ban-client status caddy 2>&1 || true
 fi
 
 # --- helper functions used by do_ checks (run on THIS host) ---
@@ -365,6 +447,55 @@ ufw_allows() { ufw status | grep -qE "^$1/tcp[[:space:]]+ALLOW"; }
 aa_enforced() { grep -q "^caddy (enforce)$" /sys/kernel/security/apparmor/profiles; }
 caddy_confined() { aa-status 2>/dev/null | grep -qE "/usr/local/bin/caddy \([0-9]+\) caddy$"; }
 ddns_fresh_ok() { test -s /var/log/ils/ddns.log && [ -n "$(find /var/log/ils/ddns.log -mmin -15 2>/dev/null)" ]; }
+f2b_jail_loaded() { fail2ban-client status caddy >/dev/null 2>&1; }
+# f2b_filter_selftest_ok: deterministic in BOTH modes, needs no live
+# traffic: two synthetic lines with the EXACT grounded shape (real
+# captured access-log lines from the rehearsal run, remote_ip swapped to
+# TEST-NET-1 192.0.2.66), one 401 and one 200. TWO assertions on one
+# fail2ban-regex -v run (rehearsal fact Nov 30 2026: fail2ban-regex
+# counts matches even when the date template gets ZERO hits - a broken
+# datepattern still printed "1 matched, 1 missed" while the LIVE jail
+# would skip every line as undated, so matched-count alone was blind):
+#   1. exactly "1 matched, 1 missed" (failregex drift bites)
+#   2. date template hits exactly [2] "ts":{EPOCH} (datepattern drift
+#      bites; grep -F keeps the brackets literal)
+f2b_filter_selftest_ok() {
+    local tmp out rc=0
+    tmp=$(mktemp)
+    printf '%s\n' \
+'{"level":"info","ts":1796084395.1211102,"logger":"http.log.access.log0","msg":"handled request","request":{"remote_ip":"192.0.2.66","remote_port":"40212","client_ip":"192.0.2.66","proto":"HTTP/1.1","method":"GET","host":"opac.flamingyak.com","uri":"/auth","headers":{"User-Agent":["probe"],"Accept":["*/*"]}},"bytes_read":0,"user_id":"","duration":0.000116307,"size":13,"status":401,"resp_headers":{"Server":["Caddy"],"Content-Type":["text/plain; charset=utf-8"]}}' \
+'{"level":"info","ts":1796084395.2207532,"logger":"http.log.access.log0","msg":"handled request","request":{"remote_ip":"192.0.2.66","remote_port":"40236","client_ip":"192.0.2.66","proto":"HTTP/1.1","method":"GET","host":"opac.flamingyak.com","uri":"/","headers":{"User-Agent":["probe"],"Accept":["*/*"]}},"bytes_read":0,"user_id":"","duration":0.00002892,"size":2,"status":200,"resp_headers":{"Server":["Caddy"],"Content-Type":["text/plain; charset=utf-8"]}}' \
+        > "$tmp"
+    out=$(fail2ban-regex -v "$tmp" /etc/fail2ban/filter.d/caddy.conf 2>&1) || true
+    printf '%s\n' "$out" | grep -q "1 matched, 1 missed" || rc=1
+    printf '%s\n' "$out" | grep -qF '[2] "ts":{EPOCH}' || rc=1
+    rm -f "$tmp"
+    return "$rc"
+}
+# f2b_teeth_ok: the teeth check, deliberately MUTATES in both modes:
+# ban TEST-NET-1 192.0.2.66, expect the ufw reject rule within ~5s,
+# unban, expect it gone within ~5s. Converges to zero firewall delta;
+# a broken fail2ban, ufw, or action wiring fails this honestly in
+# --check too. (192.0.2.66 is documentation space, never legitimate.)
+f2b_teeth_ok() {
+    local ip="192.0.2.66" i seen
+    fail2ban-client set caddy banip "$ip" >/dev/null 2>&1 || return 1
+    seen=""
+    for i in 1 2 3 4 5; do
+        if ufw status 2>/dev/null | grep -q "$ip"; then seen=1; break; fi
+        sleep 1
+    done
+    if [ -z "$seen" ]; then
+        fail2ban-client set caddy unbanip "$ip" >/dev/null 2>&1 || true
+        return 1
+    fi
+    fail2ban-client set caddy unbanip "$ip" >/dev/null 2>&1 || return 1
+    for i in 1 2 3 4 5; do
+        ufw status 2>/dev/null | grep -q "$ip" || return 0
+        sleep 1
+    done
+    return 1
+}
 tls_probe_ok() { # cert chain verifies against system CAs; --resolve avoids NAT hairpin
     local d="$1"
     curl -sS --max-time 15 --resolve "$DDNS_HOST.$d:443:127.0.0.1" "https://$DDNS_HOST.$d/" 2>/dev/null \
@@ -421,5 +552,19 @@ do_ "ddns log fresh (cron alive)" ddns_fresh_ok
 for d in $DOMAINS; do
     do_ "$DDNS_HOST.$d TLS termination probe (real cert, local resolve)" tls_probe_ok "$d"
 done
+
+# fail2ban caddy jail (hardening increment, Nov 30 2026): staged config,
+# live service, loaded jail, live access log, filter self-test against
+# synthetic grounded lines, and the teeth round-trip (the one check that
+# intentionally mutates the firewall - it always converges to zero).
+do_ "fail2ban installed" dpkg -s fail2ban
+do_ "caddy filter staged (filter.d/caddy.conf)" test -f /etc/fail2ban/filter.d/caddy.conf
+do_ "caddy jail staged (jail.d/ils-caddy.local)" test -f /etc/fail2ban/jail.d/ils-caddy.local
+do_ "fail2ban service enabled" systemctl is-enabled fail2ban
+do_ "fail2ban service active" systemctl is-active fail2ban
+do_ "caddy jail loaded (fail2ban-client status)" f2b_jail_loaded
+do_ "access log live (caddy writing /var/log/caddy/access.log)" bash -c "test -s /var/log/caddy/access.log"
+do_ "filter self-test (synthetic 401 matches, 200 misses)" f2b_filter_selftest_ok
+do_ "jail teeth (ban -> ufw rule -> unban -> gone, TEST-NET-1)" f2b_teeth_ok
 
 finish
