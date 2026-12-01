@@ -33,7 +33,7 @@ do_ "authorized_keys present with mode 600" \
     bash -c 'test -f "$0"/.ssh/authorized_keys && stat -c "%a" "$0"/.ssh/authorized_keys | grep -qx 600' "$TGT"
 # End-to-end sftp from container is verified ON container (60-backup.sh first
 # run); this script cannot test it from storage itself.
-log "MANUAL follow-up: verify end-to-end from container once the key is staged (sftp -o BatchMode=yes -i /etc/ils/storage_key ils@storage)"
+log "end-to-end sftp from container: verified by 60-backup.sh on container (its first run); no manual step outstanding"
 # --- sshd: sftp-only service for the ils account. Its shell is nologin,
 # which breaks the stock EXTERNAL sftp-server subsystem (sshd launches it
 # through the user's shell, and nologin exits before the sftp version

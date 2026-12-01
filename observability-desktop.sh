@@ -482,5 +482,5 @@ do_ "ufw allows alertmanager 9093 on tailnet" bash -c 'ufw show added | grep -q 
 do_ "ufw allows grafana 3000 on tailnet" bash -c 'ufw show added | grep -q "tailscale0.*3000"'
 # --- MagicDNS: the scrape config and the AM target are all names ---
 do_ "MagicDNS resolves scrape targets (container/bouncer/storage/desktop)" bash -c 'for h in container bouncer storage desktop; do getent hosts "$h" >/dev/null || exit 1; done'
-log "MANUAL follow-ups: (1) change the grafana admin password on first login (default admin/admin; tailnet-only binding is the interim gate); (2) target-health evidence: curl -s http://$TIP:9090/api/v1/targets should show every target up once 72-nodeexporter.sh has run on container/bouncer/storage and 70-monitoring.sh on container; (3) desktop ufw enable stays deferred to node hardening (loghost-desktop.sh note)."
+log "MANUAL follow-ups: none outstanding (grafana admin password changed, target-health evidence read, desktop ufw enable landed via ufw-desktop.sh; all closed Nov 30 2026)"
 finish
