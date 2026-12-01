@@ -291,6 +291,10 @@ DDNS_EOF
     ufw allow in on tailscale0 to any port 22 proto tcp comment 'ssh tailnet only'
     ufw allow 80/tcp comment 'public TLS: http->https redirect (WAN)'
     ufw allow 443/tcp comment 'public TLS termination (WAN)'
+    # HTTP/3 (QUIC) note: Caddy advertises alt-svc h3=":443" but external
+    # QUIC is unreachable (router forwards TCP 80/443 only, and no 443/udp
+    # rule here); clients fall back to h2, benign. See docs/http3-udp443.md
+    # for live evidence and the go-plan. RECORD-ONLY as of Dec 1 2026.
     ufw --force enable
     # validate BEFORE arming the service (same env the unit will inject).
     # LIVE LESSON Dec 1 2026: run it AS THE CADDY USER. A root-run
