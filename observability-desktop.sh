@@ -496,6 +496,147 @@ EOF
   ]
 }
 EOF
+    # Landing dashboard (queued item, Dec 2 2026: "one landing dashboard,
+    # fleet health row + ILS pipeline stat row"): the at-a-glance front
+    # page, complementing the pipeline-only phase-1 dashboard. Series
+    # discipline: every expr uses series that exist live (node_* from
+    # the four host exporters plus the guest proxy target; the
+    # meshgraph_* textfile gauges, all with live emitters as of the
+    # item-12 close). The provider scans the whole dashboards
+    # directory, so a second JSON in the same dir is the whole change.
+    cat > /var/lib/grafana/dashboards/ils-landing.json << 'EOF'
+{
+  "uid": "ils-landing",
+  "title": "ILS landing: fleet + pipeline",
+  "tags": ["ils", "meshgraph", "landing"],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Exporters up (of 5)",
+      "datasource": {"type": "prometheus", "uid": "ils-prometheus"},
+      "gridPos": {"h": 8, "w": 4, "x": 0, "y": 0},
+      "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "yellow", "value": 4}, {"color": "green", "value": 5}]}}, "overrides": []},
+      "options": {"colorMode": "background", "graphMode": "none", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"refId": "A", "expr": "sum(up{job=~\"node-exporters|ils-guest-exporter\"})"}]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "CPU (cores used)",
+      "datasource": {"type": "prometheus", "uid": "ils-prometheus"},
+      "gridPos": {"h": 8, "w": 7, "x": 4, "y": 0},
+      "fieldConfig": {"defaults": {"unit": "none", "custom": {"drawStyle": "line", "fillOpacity": 10, "lineWidth": 1}, "color": {"mode": "palette-classic"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "single"}},
+      "targets": [{"refId": "A", "expr": "sum by (instance) (rate(node_cpu_seconds_total{mode!=\"idle\"}[5m]))", "legendFormat": "{{instance}}"}]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Memory used (%)",
+      "datasource": {"type": "prometheus", "uid": "ils-prometheus"},
+      "gridPos": {"h": 8, "w": 6, "x": 11, "y": 0},
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100, "custom": {"drawStyle": "line", "fillOpacity": 10, "lineWidth": 1}, "color": {"mode": "palette-classic"}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "single"}},
+      "targets": [{"refId": "A", "expr": "100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)", "legendFormat": "{{instance}}"}]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Disk used (max per instance, %)",
+      "datasource": {"type": "prometheus", "uid": "ils-prometheus"},
+      "gridPos": {"h": 8, "w": 7, "x": 17, "y": 0},
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100, "custom": {"drawStyle": "line", "fillOpacity": 10, "lineWidth": 1}, "color": {"mode": "palette-classic"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 85}]}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "single"}},
+      "targets": [{"refId": "A", "expr": "max by (instance) (100 * (1 - node_filesystem_avail_bytes{fstype!~\"tmpfs.*|overlay|squashfs\"} / node_filesystem_size_bytes{fstype!~\"tmpfs.*|overlay|squashfs\"}))", "legendFormat": "{{instance}}"}]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Sync lag (records)",
+      "datasource": {"type": "prometheus", "uid": "ils-prometheus"},
+      "gridPos": {"h": 6, "w": 3, "x": 0, "y": 8},
+      "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 10}]}}, "overrides": []},
+      "options": {"colorMode": "background", "graphMode": "none", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"refId": "A", "expr": "meshgraph_sync_lag"}]
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Probe success",
+      "datasource": {"type": "prometheus", "uid": "ils-prometheus"},
+      "gridPos": {"h": 6, "w": 3, "x": 3, "y": 8},
+      "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 1}]}}, "overrides": []},
+      "options": {"colorMode": "background", "graphMode": "none", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"refId": "A", "expr": "meshgraph_sync_probe_success"}]
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "Probe age (s)",
+      "datasource": {"type": "prometheus", "uid": "ils-prometheus"},
+      "gridPos": {"h": 6, "w": 3, "x": 6, "y": 8},
+      "fieldConfig": {"defaults": {"unit": "s", "color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 120}]}}, "overrides": []},
+      "options": {"colorMode": "background", "graphMode": "none", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"refId": "A", "expr": "time() - meshgraph_sync_probe_ts"}]
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "Backup age (26h budget)",
+      "datasource": {"type": "prometheus", "uid": "ils-prometheus"},
+      "gridPos": {"h": 6, "w": 3, "x": 9, "y": 8},
+      "fieldConfig": {"defaults": {"unit": "s", "color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 93600}]}}, "overrides": []},
+      "options": {"colorMode": "background", "graphMode": "none", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"refId": "A", "expr": "time() - meshgraph_mupip_backup_ts"}]
+    },
+    {
+      "id": 9,
+      "type": "stat",
+      "title": "Refresh OK (worst source)",
+      "datasource": {"type": "prometheus", "uid": "ils-prometheus"},
+      "gridPos": {"h": 6, "w": 3, "x": 12, "y": 8},
+      "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 1}]}}, "overrides": []},
+      "options": {"colorMode": "background", "graphMode": "none", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"refId": "A", "expr": "min(meshgraph_refresh_success)"}]
+    },
+    {
+      "id": 10,
+      "type": "stat",
+      "title": "Refresh age (oldest, 8d budget)",
+      "datasource": {"type": "prometheus", "uid": "ils-prometheus"},
+      "gridPos": {"h": 6, "w": 3, "x": 15, "y": 8},
+      "fieldConfig": {"defaults": {"unit": "s", "color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 691200}]}}, "overrides": []},
+      "options": {"colorMode": "background", "graphMode": "none", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"refId": "A", "expr": "max(time() - meshgraph_refresh_last_success)"}]
+    },
+    {
+      "id": 11,
+      "type": "stat",
+      "title": "Perf bands RED",
+      "datasource": {"type": "prometheus", "uid": "ils-prometheus"},
+      "gridPos": {"h": 6, "w": 3, "x": 18, "y": 8},
+      "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}}, "overrides": []},
+      "options": {"colorMode": "background", "graphMode": "none", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"refId": "A", "expr": "meshgraph_perf_red"}]
+    },
+    {
+      "id": 12,
+      "type": "stat",
+      "title": "Restore drill exit",
+      "datasource": {"type": "prometheus", "uid": "ils-prometheus"},
+      "gridPos": {"h": 6, "w": 3, "x": 21, "y": 8},
+      "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}}, "overrides": []},
+      "options": {"colorMode": "background", "graphMode": "none", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
+      "targets": [{"refId": "A", "expr": "meshgraph_restore_drill_exit"}]
+    }
+  ]
+}
+EOF
     chown -R grafana:grafana /var/lib/grafana/dashboards
     # The grafana deb leaves the unit DISABLED ("NOT starting on
     # installation"; found live Nov 29 2026 via systemctl status) - a
@@ -512,6 +653,7 @@ EOF
 fi
 do_ "grafana datasource provisioned (http://${TIP}:9090, default)" file_contains "$PROV/datasources/ils.yml" "http://${TIP}:9090"
 do_ "grafana dashboard provisioned" bash -c 'test -s "$0" && grep -q "ils-phase1" "$0"' /var/lib/grafana/dashboards/ils-phase1.json
+do_ "landing dashboard provisioned (fleet + pipeline)" bash -c 'test -s "$0" && grep -q "ils-landing" "$0"' /var/lib/grafana/dashboards/ils-landing.json
 do_ "grafana enabled at boot" systemctl is-enabled grafana-server
 do_ "grafana active" systemctl is-active grafana-server
 # First grafana boot is minutes, not seconds (the background plugin
