@@ -13,9 +13,12 @@
 # here - the other nodes run the same script manually).
 # 73-timed.sh added Nov 29 2026 (fleet time canonicalization: chrony +
 # UTC + the NTP textfile emitter; same fleet-wide reasoning as 72).
+# 75-opac-expose.sh added Dec 2 2026 (guest OPAC tailnet exposure: LXD
+# proxy container:8080 -> guest:8080 + guest ufw allows; the bouncer's
+# Caddy /opac/* upstream points here).
 source "$(dirname "$0")/common.sh"; require_root
 FAILED=0
-for script in 00-preflight.sh 10-lxd.sh 20-yottadb.sh 30-tarantool.sh 40-security.sh 45-clevis.sh 50-pforth.sh 60-backup.sh 70-monitoring.sh 72-nodeexporter.sh 73-timed.sh 85-drill.sh logs-forward.sh; do
+for script in 00-preflight.sh 10-lxd.sh 20-yottadb.sh 30-tarantool.sh 40-security.sh 45-clevis.sh 50-pforth.sh 60-backup.sh 70-monitoring.sh 72-nodeexporter.sh 73-timed.sh 75-opac-expose.sh 85-drill.sh logs-forward.sh; do
     log "=== $script --check ==="
     if ! bash "$(dirname "$0")/$script" --check; then
         FAILED=$((FAILED+1))

@@ -63,11 +63,15 @@ PB_ENV_FILE="/etc/ils/porkbun.env"
 # on the LAN side, autodetected; same form as ufw-desktop.sh)
 LAN_IF="$(ip -4 route show default 2>/dev/null | awk '{print $5; exit}')"
 DDNS_CRON="*/5 * * * * root /usr/local/sbin/ils-ddns.sh >> /var/log/ils/ddns.log 2>&1"
-# ils guest tailscale IP (the OPAC upstream): resolved ON THIS NODE from
-# the tailnet itself at apply time and baked literally below. (.Peer is
-# an object in current tailscale builds; `values` covers the array shape
-# too, and head -1 keeps one answer deterministic.)
-ILS_GUEST_IP="$(tailscale status --json 2>/dev/null | jq -r '(.Peer // {}) | values | map(select(.HostName=="ils")) | .[0].TailscaleIPs[0] // empty' | head -1)"
+# OPAC upstream: the CONTAINER host's tailscale IP. The ils guest is
+# NOT a tailnet peer (found live Dec 2 2026: its only interfaces are
+# lo + eth0 on lxdbr0; it rides the host NAT outbound and is reached
+# inbound via the 75-opac-expose.sh LXD proxy listening on the
+# container host's tailscale address, port 8080). Resolved ON THIS
+# NODE from the tailnet at apply time and baked literally below.
+# (.Peer is an object in current tailscale builds; `values` covers the
+# array shape too, and head -1 keeps one answer deterministic.)
+ILS_UPSTREAM_IP="$(tailscale status --json 2>/dev/null | jq -r '(.Peer // {}) | values | map(select(.HostName=="container")) | .[0].TailscaleIPs[0] // empty' | head -1)"
 CADDY_URL="https://caddyserver.com/api/download?os=linux&arch=amd64&p=github.com/caddy-dns/porkbun"
 CADDY_VERSION="v2.11.9"
 # Known-good sha256 of the Nov 30 2026 build of the pinned version
@@ -142,27 +146,28 @@ opac.flamingyak.com, opac.flamingyak.net, opac.flamingyak.org {
 		format json
 	}
 	# Public anonymous surface (serving slice, Dec 1 2026): OPAC routes
-	# only, proxied to the ils guest over the tailnet. Two mutually
+	# only, proxied to the container host's OPAC LXD proxy
+	# (75-opac-expose.sh, the ils guest behind it) over the tailnet. Two mutually
 	# exclusive handle blocks: the @public proxy, and a bare fallback
 	# that answers 404 AT THE EDGE for everything else - no WAN path
 	# ever reaches /staff/* (tailnet-only by design).
 	@public path /opac/*
 	handle @public {
-		reverse_proxy http://__ILS_GUEST_IP__:8080
+		reverse_proxy http://__ILS_UPSTREAM_IP__:8080
 	}
 	handle {
 		respond "Not Found" 404
 	}
 }
 CADDYFILE_EOF
-    # Bake the resolved guest IP into the staged Caddyfile (the heredoc
-    # above stays fully quoted; one deterministic substitution).
-    if [[ -z "$ILS_GUEST_IP" ]]; then
-        log "FAIL: cannot resolve the ils guest tailscale IP (tailscale status --json)"
+    # Bake the resolved upstream IP into the staged Caddyfile (the
+    # heredoc above stays fully quoted; one deterministic substitution).
+    if [[ -z "$ILS_UPSTREAM_IP" ]]; then
+        log "FAIL: cannot resolve the OPAC upstream (container host tailscale IP, tailscale status --json)"
         exit 1
     fi
-    sed -i "s/__ILS_GUEST_IP__/$ILS_GUEST_IP/" /etc/caddy/Caddyfile
-    log "Caddyfile staged: /opac/* -> http://$ILS_GUEST_IP:8080, all else 404 at the edge"
+    sed -i "s/__ILS_UPSTREAM_IP__/$ILS_UPSTREAM_IP/" /etc/caddy/Caddyfile
+    log "Caddyfile staged: /opac/* -> http://$ILS_UPSTREAM_IP:8080, all else 404 at the edge"
     cat > /etc/systemd/system/caddy.service << 'UNIT_EOF'
 [Unit]
 Description=Caddy (ILS custom build, porkbun DNS-01)
