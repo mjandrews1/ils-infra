@@ -111,7 +111,11 @@ EOF
 # on every observed host. Perf rules went live with the perf slice
 # (Nov 29 2026): run_bench.py (meshgraph-ils ils/perf/) produces
 # meshgraph_perf_red / meshgraph_perf_run_success / meshgraph_perf_run_ts
-# weekly (Sunday 04:30 UTC via the ils-perf.sh wrapper).
+# weekly (Sunday 04:30 UTC via the ils-perf.sh wrapper). Refresh rules
+# went live with the item-12 slice (Dec 2 2026): the ils-refresh.sh
+# guest wrapper (74-refresh.sh) produces meshgraph_refresh_success and
+# meshgraph_refresh_last_success per source (weekly pubmed, monthly
+# marc).
 groups:
   - name: ils-pipeline
     rules:
@@ -239,6 +243,36 @@ groups:
           severity: warning
         annotations:
           summary: "perf bench has not run for {{ $value }}s (dead cron?)"
+      # Refresh (74-refresh.sh producers, item 12, Dec 2 2026): the
+      # guest wrapper's EXIT trap writes meshgraph_refresh_success and,
+      # ONLY on success, meshgraph_refresh_last_success per source, so
+      # a dead cron reads STALE via the old timestamp (timer-death
+      # class) and a failed run reads FAILED immediately.
+      # Thresholds: pubmed weekly Tue 03:10 UTC -> 8 days (691200s, the
+      # PerfStale precedent); marc monthly 2nd 03:40 UTC -> 35 days
+      # (3024000s) because NLM month-dates the products and a few days
+      # of posting jitter must not page.
+      - alert: RefreshStalePubmed
+        expr: time() - meshgraph_refresh_last_success{source="pubmed"} > 691200
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PubMed refresh has not succeeded for {{ $value }}s (dead cron?)"
+      - alert: RefreshStaleMarc
+        expr: time() - meshgraph_refresh_last_success{source="marc"} > 3024000
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "MARC monthly refresh has not succeeded for {{ $value }}s (dead cron?)"
+      - alert: RefreshFailed
+        expr: meshgraph_refresh_success == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "data refresh failed for source {{ $labels.source }} (see /var/log/ils/refresh.log in the guest)"
 EOF
     cat > "$AETC/alertmanager.yml" << 'EOF'
 # Phase 1: alert VISIBILITY only. Nobody is paged - real routing
@@ -448,6 +482,16 @@ EOF
       "fieldConfig": {"defaults": {"custom": {"drawStyle": "line", "fillOpacity": 10, "lineWidth": 1}, "color": {"mode": "palette-classic"}}, "overrides": []},
       "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "single"}},
       "targets": [{"refId": "A", "expr": "meshgraph_perf_p95_us", "legendFormat": "{{band}}"}]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Refresh freshness (age of last successful refresh, s)",
+      "datasource": {"type": "prometheus", "uid": "ils-prometheus"},
+      "gridPos": {"h": 5, "w": 24, "x": 0, "y": 23},
+      "fieldConfig": {"defaults": {"custom": {"drawStyle": "line", "fillOpacity": 10, "lineWidth": 1}, "color": {"mode": "palette-classic"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 691200}]}}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "single"}},
+      "targets": [{"refId": "A", "expr": "time() - meshgraph_refresh_last_success", "legendFormat": "{{source}}"}]
     }
   ]
 }

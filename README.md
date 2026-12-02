@@ -25,11 +25,21 @@ ils-infra/
     50-pforth.sh        clone meshgraph-ils, build pForth with read ABI
     60-backup.sh        restic to storage + restore-drill helper
     70-monitoring.sh    node_exporter + textfile dir (consumes watch.4th output)
+    72-nodeexporter.sh  host node_exporter (fleet-wide script, run on container too)
+    73-timed.sh         chrony/UTC canonicalization + NTP textfile emitter
+    74-refresh.sh       per-source refresh automation (guest wrapper + pubmed/marc crons + freshness metrics)
+    75-opac-expose.sh   guest OPAC tailnet exposure (LXD proxy + guest ufw)
     80-verify.sh        full-sweep read-only verification
+    85-drill.sh         restore-drill ritual (guest scratch restore + integ + count match)
     90-bouncer.sh       DDNS + Caddy DNS-01 + fail2ban on bouncer (Phase 3)
+    95-fail2ban-drill.sh live-fire fail2ban drill (env-gated, LAN vantage, evidence file)
+    loghost-desktop.sh  RUNS ON desktop (fleet journal receiver)
+    logs-forward.sh     journald forwarding to loghost (fleet senders + ils guest)
+    observability-desktop.sh RUNS ON desktop (Prometheus + Alertmanager + Grafana, pinned)
     tang-desktop.sh     RUNS ON desktop (Tang server; out of numbered run order)
     timed.sh            FLEET-WIDE: UTC + common NTP sources + skew metric
     storage.sh          RUNS ON storage: restic target user/dir/key-slot/ufw
+    ufw-desktop.sh      RUNS ON desktop (node-hardening port review + ufw enable)
 \`\`\`
 
 ## Run order
