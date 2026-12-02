@@ -596,8 +596,12 @@ f2b_organic_autoban_ok() {
 # survives a ban, both ufw design), then the user chain in order; the ufw
 # action PREPENDS the reject, so it must sit at a LOWER numbered
 # position than every allow it competes with: the WAN 443 allow (the
-# public attacker path) and the tailscale0 interface allow (the tailnet
-# trust boundary). This check asserts that order in the LIVE kernel
+# public attacker path) and the tailscale0 interface allow (present in
+# the user chain but SHADOWED for real tailnet traffic: tailscaled's
+# ts-input chain accepts tailscale0 packets before any ufw chain, live
+# finding Dec 2 2026 from the first drill run - the tailnet trust
+# boundary is enforced by tailscaled, not ufw). This check asserts that
+# order in the LIVE kernel
 # listing while a TEST-NET-1 ban stands, then converges to zero.
 # 192.0.2.69: documentation space, never legitimate, distinct from teeth
 # .66 and organic .67 so the three checks cannot contaminate each

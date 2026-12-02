@@ -9,50 +9,72 @@
 # before.rules BEFORE any user-chain rule, so a ban of the bouncer's own
 # addresses can never observe itself blocking (self-curls ride lo), and
 # an attacker's already-established connection survives a ban (ufw
-# design; the stock action's kill-mode is off). The remaining proof
-# needs packets from a SECOND tailnet vantage. This drill coordinates
-# it: ban the vantage node's tailnet IP for a fixed 60s window, capture
-# the kernel order while the ban stands, converge to zero, and record
-# window + order evidence in /var/log/ils/f2b-drill.txt. The helper side
-# is ONE loop run on the vantage node (this script prints it with the
-# values filled in): curl every 5s for ~2 minutes; the pasted helper log
-# must show 200s before the window, 000s inside it, 200s after. That
-# paste plus this evidence file is the live-fire proof; cross-check the
-# helper timestamps against the window boundaries recorded here.
-# REHEARSAL FACTS (fail2ban 1.1.0 from source, exact filter + jail):
-# manual banip BYPASSES ignoreip (proven with an address inside the
-# 100.64.0.0/10 range), so the drill bans a tailnet vantage with no
-# ignoreip surgery; the daemon auto-bans 5 synthetic 401 lines ~2s after
-# append; identical-ts lines collapse to one failure. SAFETY: banning
-# the vantage IP blocks INPUT from that node only (its tailnet SSH to
-# the bouncer dies for the window too, by design of a ban); the
-# operator's own session (different source IP), DDNS/outbound flows
-# (OUTPUT), and the public chain (WAN sources) are untouched, and the
-# drill ALWAYS unbans before exiting, success or fail.
+# design; the stock action's kill-mode is off). The packet-level proof
+# needs packets from a SECOND vantage.
+#
+# LIVE FINDING (Dec 2 2026, first drill run): the drill originally
+# vantaged a TAILNET peer (dailydriver, CGNAT 100.x) and the helper
+# loop returned 200 for ALL 23 samples straight through a verified ban
+# window (reject present at ufw user-rule position 1, order captured).
+# The mechanism, grounded in the live kernel listing:
+#     -P INPUT DROP
+#     -A INPUT -j ts-input            <- tailscaled's chain runs FIRST
+#     -A INPUT -j ufw-before-input    <- ufw only sees survivors
+#     -A ts-input -i tailscale0 -j ACCEPT   <- blanket accept, tailnet
+# Every packet arriving on tailscale0 is accepted before any ufw chain,
+# so a ufw-backed ban (fail2ban's banaction = ufw) STRUCTURALLY CANNOT
+# block a tailnet peer. Consequences, all baked into this script and
+# the 90-bouncer comments: the tailnet trust boundary is enforced by
+# tailscaled (the ufw "in on tailscale0" allow is shadowed); the jail's
+# blocking claim covers the WAN/LAN paths, which is its threat model
+# anyway (the filter watches public 443 traffic and ignoreip already
+# excludes the tailnet from the auto path); CGNAT vantages are REFUSED
+# here outright (structurally unprovable, falsified live); and the
+# blocking proof runs against a LAN vantage whose packets traverse
+# ufw's user chain where the reject lives. The DESIGNED vantage is the
+# container node: its curl to the bouncer rides the LAN interface,
+# nothing in production flows container->bouncer over the LAN (logs
+# go to desktop; serving traffic is bouncer->container), and SSH
+# sessions ride the tailnet, untouched by an INPUT reject of a LAN
+# source. LAN sources sit in the jail's ignoreip for the AUTO path
+# (by design), but manual banip bypasses ignoreip (rehearsal-proven),
+# which is what this drill uses.
+#
 # GATE (85-drill.sh discipline): apply mode + ILS_DRILL=1 +
-# F2B_VANTAGE=<vantage tailnet ip>. Never inside a routine sweep.
+# F2B_VANTAGE=<vantage LAN ip>. Never inside a routine sweep.
 # RUN SEQUENCE (one time, on the bouncer):
-#   1. bash 95-fail2ban-drill.sh            # prints the helper loop, refuses (gate) without ILS_DRILL
-#   2. pick the vantage (e.g. dailydriver), start the printed loop there NOW
-#   3. ILS_DRILL=1 F2B_VANTAGE=<vantage tip> bash 95-fail2ban-drill.sh
-#      # window opens ~15s after start; helper loop must be running by then
-#   4. paste the helper loop output next to the drill's own lines
-# Check mode asserts prerequisites + the evidence file; until the drill
-# has actually run once, the evidence check honestly drifts.
+#   1. on the vantage node (container): get its LAN ip (ip -4 addr)
+#   2. on the bouncer: sudo ILS_DRILL=1 F2B_VANTAGE=<that ip> \
+#        bash 95-fail2ban-drill.sh  - the helper loop prints and the
+#      ban window opens ~15s later; start the loop on the vantage node
+#      FIRST (it runs ~2 minutes, so there is slack)
+#   3. paste the helper loop output next to the drill's own lines:
+#      expect 200 -> 000 -> 200
+# A WAN vantage (phone on cellular) also works: pass its public IP,
+# skip the loop, and reload the page in the phone browser during the
+# window instead (the phone cannot run the loop; its paste is the
+# evidence). Check mode asserts prerequisites + the evidence file;
+# until the drill has actually run once, the evidence check honestly
+# drifts.
 source "$(dirname "$0")/common.sh"; require_root
 EVID="/var/log/ils/f2b-drill.txt"
 VAN="${F2B_VANTAGE:-}"
-TIP="$(tailscale ip -4 2>/dev/null | head -1)"
+LAN_IF="$(ip -4 route show default 2>/dev/null | awk '{print $5; exit}')"
+LAN_IP="$(ip -4 addr show dev "$LAN_IF" 2>/dev/null | awk '/inet /{print $2; exit}' | cut -d/ -f1)"
 
 if [[ "$MODE" == "apply" && "${ILS_DRILL:-}" == "1" ]]; then
-    [[ -n "$VAN" ]] || { log "REFUSING: F2B_VANTAGE=<vantage tailnet ip> is required"; exit 2; }
-    [[ -n "$TIP" ]] || { log "REFUSING: this node's tailscale IPv4 not found"; exit 2; }
+    [[ -n "$VAN" ]] || { log "REFUSING: F2B_VANTAGE=<vantage LAN ip> is required"; exit 2; }
+    case "$VAN" in
+        100.*) log "REFUSING: $VAN is a CGNAT/tailnet address - a ufw-backed ban cannot block it (live finding Dec 2 2026: ts-input accepts tailscale0 packets before any ufw chain); vantage the container's LAN ip instead"; exit 2 ;;
+    esac
+    [[ -n "$LAN_IP" ]] || { log "REFUSING: this node's LAN IPv4 not found"; exit 2; }
     fail2ban-client status caddy >/dev/null 2>&1 || { log "REFUSING: caddy jail not loaded"; exit 2; }
     ufw status 2>/dev/null | grep -q "Status: active" || { log "REFUSING: ufw not active"; exit 2; }
     cat >&2 <<EOS
 === LIVE-FIRE DRILL: start this loop on the vantage node ($VAN) NOW ===
-for i in \$(seq 1 24); do printf '%s %s\n' "\$(date -Is)" "\$(curl -sS -m 6 --resolve opac.flamingyak.com:443:$TIP -o /dev/null -w '%{http_code}' https://opac.flamingyak.com/opac/mesh/D009157 2>&1)"; sleep 5; done
+for i in \$(seq 1 24); do printf '%s %s\n' "\$(date -Is)" "\$(curl -sS -m 6 --resolve opac.flamingyak.com:443:$LAN_IP -o /dev/null -w '%{http_code}' https://opac.flamingyak.com/opac/mesh/D009157 2>&1)"; sleep 5; done
 === ban window opens in ~15s and closes ~60s later; expect 200 -> 000 -> 200 ===
+=== (WAN phone vantage instead: reload https://opac.flamingyak.com/opac/mesh/D009157 in the browser during the window) ===
 EOS
     sleep 15
     log "ban window OPEN: banning vantage $VAN (manual banip bypasses ignoreip, rehearsal-proven)"
@@ -90,7 +112,7 @@ EOS
     fi
     mkdir -p /var/log/ils
     printf '%s\n' "fail2ban live-fire drill $(date -Is)" \
-        "vantage=$VAN window-open=$OPEN_TS window-close=$CLOSE_TS" \
+        "vantage=$VAN target=$LAN_IP window-open=$OPEN_TS window-close=$CLOSE_TS" \
         "kernel-order: reject position $rej before 443 allow $wan443 and tailscale0 allow $tnet" \
         "MATCH: jail ban blocks the vantage for the window (helper log: 200 -> 000 -> 200) and unban restores" > "$EVID"
     log "drill complete: evidence in $EVID; paste the helper loop output for the record"
@@ -103,6 +125,6 @@ if [[ "$MODE" == "check" || "${ILS_DRILL:-}" == "1" ]]; then
     do_ "caddy jail loaded (fail2ban-client status)" fail2ban-client status caddy
     do_ "live-fire drill evidence (ban blocked a real vantage)" grep -q "MATCH: jail ban blocks the vantage" "$EVID"
 else
-    log "fail2ban drill: skipped (gate; run once with ILS_DRILL=1 F2B_VANTAGE=<vantage tailnet ip>)"
+    log "fail2ban drill: skipped (gate; run once with ILS_DRILL=1 F2B_VANTAGE=<vantage LAN ip>)"
 fi
 finish
