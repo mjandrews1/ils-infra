@@ -548,6 +548,92 @@ f2b_teeth_ok() {
     done
     return 1
 }
+# f2b_organic_autoban_ok (item 10, Dec 2 2026): the DAEMON path, the half
+# the teeth check never covered. Teeth bans via fail2ban-client banip (an
+# operator command); this check never touches banip: it appends 5 real-
+# shaped 401 access-log lines (the exact grounded JSON shape; distinct
+# real epochs - rehearsal fact: identical-ts lines collapse to one
+# failure) to the LIVE /var/log/caddy/access.log (caddy:caddy 640, root
+# appends; O_APPEND, rotation-safe), and the ONLY way the ufw reject can
+# appear is the jail itself: polling backend reads, filter matches,
+# failure counter reaches maxretry=5 inside findtime=60, banaction fires.
+# Rehearsed end to end against fail2ban 1.1.0 from source with the exact
+# filter + jail semantics (dummy-action stand-in): auto-ban fired ~2s
+# after append. Residual failure count for this IP from a prior run
+# still inside findtime only makes the ban trip sooner; the assertion is
+# "banned after the lines", never "exactly on the 5th". Deliberately
+# mutates in BOTH modes (teeth discipline) and converges to zero: unban
+# asserted, rule gone asserted. 192.0.2.67 is documentation space, never
+# legitimate, and deliberately NOT the teeth check's 192.0.2.66 so the
+# two drills cannot contaminate each other's per-IP state.
+f2b_organic_autoban_ok() {
+    local ip="192.0.2.67" i t seen
+    for i in 1 2 3 4 5; do
+        t="$(date +%s).${i}001000"
+        printf '{"level":"info","ts":%s,"logger":"http.log.access.log0","msg":"handled request","request":{"remote_ip":"%s","remote_port":"40212","client_ip":"%s","proto":"HTTP/1.1","method":"GET","host":"opac.flamingyak.com","uri":"/auth","headers":{"User-Agent":["probe"],"Accept":["*/*"]}},"bytes_read":0,"user_id":"","duration":0.000116307,"size":13,"status":401,"resp_headers":{"Server":["Caddy"],"Content-Type":["text/plain; charset=utf-8"]}}\n' "$t" "$ip" "$ip" >> /var/log/caddy/access.log
+    done
+    seen=""
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        ufw status 2>/dev/null | grep -q "$ip" && { seen=1; break; }
+        sleep 1
+    done
+    if [ -z "$seen" ]; then
+        fail2ban-client set caddy unbanip "$ip" >/dev/null 2>&1 || true
+        return 1
+    fi
+    fail2ban-client set caddy unbanip "$ip" >/dev/null 2>&1 || return 1
+    for i in 1 2 3 4 5; do
+        ufw status 2>/dev/null | grep -q "$ip" || return 0
+        sleep 1
+    done
+    return 1
+}
+# f2b_ban_outranks_allows_ok (item 10, Dec 2 2026): the ORDER half. The
+# teeth check proves banip adds a ufw rule and unban removes it; it never
+# proves the rule WINS. ufw evaluates before.rules first (lo and
+# ESTABLISHED always pass - which is why a self-vantage curl can never
+# observe a block, and why an attacker's already-established connection
+# survives a ban, both ufw design), then the user chain in order; the ufw
+# action PREPENDS the reject, so it must sit at a LOWER numbered
+# position than every allow it competes with: the WAN 443 allow (the
+# public attacker path) and the tailscale0 interface allow (the tailnet
+# trust boundary). This check asserts that order in the LIVE kernel
+# listing while a TEST-NET-1 ban stands, then converges to zero.
+# 192.0.2.69: documentation space, never legitimate, distinct from teeth
+# .66 and organic .67 so the three checks cannot contaminate each
+# other's per-IP state. The sed positions are bracket numbers from
+# `ufw status numbered` (evaluation order), not output line numbers; the
+# v6 twins carry a (v6) suffix the anchored patterns deliberately miss.
+f2b_ban_outranks_allows_ok() {
+    local ip="192.0.2.69" i num rej wan443 tnet
+    fail2ban-client set caddy banip "$ip" >/dev/null 2>&1 || return 1
+    num=""
+    for i in 1 2 3 4 5; do
+        ufw status 2>/dev/null | grep -q "$ip" && { num="$(ufw status numbered 2>/dev/null)"; break; }
+        sleep 1
+    done
+    if [ -z "$num" ]; then
+        fail2ban-client set caddy unbanip "$ip" >/dev/null 2>&1 || true
+        return 1
+    fi
+    rej=$(printf '%s\n' "$num" | sed -n "s/^\[ *\([0-9]\+\)\].*REJECT IN.*$ip.*/\1/p" | head -1)
+    wan443=$(printf '%s\n' "$num" | sed -n "s/^\[ *\([0-9]\+\)\] 443\/tcp *ALLOW IN.*/\1/p" | head -1)
+    tnet=$(printf '%s\n' "$num" | sed -n "s/^\[ *\([0-9]\+\)\].*on tailscale0 *ALLOW IN.*/\1/p" | head -1)
+    fail2ban-client set caddy unbanip "$ip" >/dev/null 2>&1 || return 1
+    [ -n "$rej" ] && [ -n "$wan443" ] && [ -n "$tnet" ] || return 1
+    [ "$rej" -lt "$wan443" ] && [ "$rej" -lt "$tnet" ] || return 1
+    for i in 1 2 3 4 5; do
+        ufw status 2>/dev/null | grep -q "$ip" || return 0
+        sleep 1
+    done
+    return 1
+}
+# f2b_drill_evidence_ok: the live-fire drill's record (95-fail2ban-drill.sh
+# writes /var/log/ils/f2b-drill.txt). Crash-drill precedent (85-drill.sh):
+# until the drill has actually run once, this check honestly drifts.
+f2b_drill_evidence_ok() {
+    grep -q "MATCH: jail ban blocks the vantage" /var/log/ils/f2b-drill.txt 2>/dev/null
+}
 tls_probe_ok() { # cert chain verifies against system CAs; --resolve avoids NAT hairpin
     local d="$1"
     # Serving slice: "/" answers the edge 404 body (the placeholder 200
@@ -610,8 +696,13 @@ done
 
 # fail2ban caddy jail (hardening increment, Nov 30 2026): staged config,
 # live service, loaded jail, live access log, filter self-test against
-# synthetic grounded lines, and the teeth round-trip (the one check that
-# intentionally mutates the firewall - it always converges to zero).
+# synthetic grounded lines, the teeth round-trip (the one check that
+# intentionally mutates the firewall - it always converges to zero), the
+# organic auto-ban drill (item 10: real log lines drive the daemon to a
+# ban with no operator command), the kernel-order check (item 10: the
+# reject outranks the WAN + tailnet allows while it stands), and the
+# live-fire drill evidence (item 10: a real vantage connection died
+# inside a ban window and recovered after unban; 95-fail2ban-drill.sh).
 do_ "fail2ban installed" dpkg -s fail2ban
 do_ "caddy filter staged (filter.d/caddy.conf)" test -f /etc/fail2ban/filter.d/caddy.conf
 do_ "caddy jail staged (jail.d/ils-caddy.local)" test -f /etc/fail2ban/jail.d/ils-caddy.local
@@ -621,5 +712,8 @@ do_ "caddy jail loaded (fail2ban-client status)" f2b_jail_loaded
 do_ "access log live (caddy writing /var/log/caddy/access.log)" bash -c "test -s /var/log/caddy/access.log"
 do_ "filter self-test (synthetic 401 matches, 200 misses)" f2b_filter_selftest_ok
 do_ "jail teeth (ban -> ufw rule -> unban -> gone, TEST-NET-1)" f2b_teeth_ok
+do_ "jail auto-bans organically (5 live log lines -> ban, TEST-NET-1 .67)" f2b_organic_autoban_ok
+do_ "ban outranks every allow (live kernel order, TEST-NET-1 .69)" f2b_ban_outranks_allows_ok
+do_ "fail2ban drill evidence (live-fire blocking proof ran once)" f2b_drill_evidence_ok
 
 finish
