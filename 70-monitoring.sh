@@ -9,6 +9,10 @@ ILS_CT="ils"
 TEXTFILE_DIR="/var/lib/prometheus-node-exporter/textfile"
 if [[ "$MODE" == "apply" ]]; then
     lxc exec "$ILS_CT" -- apt-get install -y prometheus-node-exporter
+    # curl on the HOST itself (the exposure checks below scrape the
+    # proxy from here; the desktop script's "download and evidence
+    # tooling" pattern - curl is not guaranteed on a minimal host).
+    apt-get install -y curl
     lxc exec "$ILS_CT" -- mkdir -p "$TEXTFILE_DIR"
     # The drop-in directory does not exist until created (found live Nov 29
     # 2026: the bare redirect failed with "textfile.conf: No such file or
@@ -189,6 +193,20 @@ do_ "perf wrapper present" lxc exec "$ILS_CT" -- test -x /usr/local/sbin/ils-per
 do_ "perf bench script present (app repo)" lxc exec "$ILS_CT" -- test -f /opt/meshgraph-ils/ils/perf/run_bench.py
 do_ "perf model file present (app repo)" lxc exec "$ILS_CT" -- test -f /opt/meshgraph-ils/ils/perf/perf_model.json
 do_ "perf metrics file present" lxc exec "$ILS_CT" -- test -s "$TEXTFILE_DIR/ils_perf.prom"
+# --- exporter exposure through the proxy (the trailing-space lesson,
+# Dec 2 2026: node_exporter's textfile collector DROPS THE WHOLE FILE
+# on one malformed line, and every presence check above stayed green
+# for three days while the sync panels were blind - file present is
+# not series exposed). Scrape through the SAME path Prometheus uses
+# (host tailnet address -> proxy 9101 -> guest 9100) and require one
+# series per emitted family; a poisoned file, a dead emitter or a
+# broken proxy drops the family out of the merged output and turns
+# the silent-blind class into sweep drift.
+do_ "curl present (exposure evidence tooling)" command -v curl
+do_ "watch family exposed through the proxy" bash -c 'curl -fs --max-time 10 "http://$0:9101/metrics" | grep -q "^meshgraph_sync_lag "' "$TIP"
+do_ "backup family exposed through the proxy" bash -c 'curl -fs --max-time 10 "http://$0:9101/metrics" | grep -q "^meshgraph_mupip_backup_ts "' "$TIP"
+do_ "drill family exposed through the proxy" bash -c 'curl -fs --max-time 10 "http://$0:9101/metrics" | grep -q "^meshgraph_restore_drill_exit "' "$TIP"
+do_ "perf family exposed through the proxy" bash -c 'curl -fs --max-time 10 "http://$0:9101/metrics" | grep -q "^meshgraph_perf_run_success "' "$TIP"
 # Sync daemon unit is an APP-layer artifact (meshgraph-ils repo, Phase 1);
 # deployed and active since the sync-daemon slice. Kept as a sweep check
 # so the fleet sweep still SAYS when it is missing rather than never

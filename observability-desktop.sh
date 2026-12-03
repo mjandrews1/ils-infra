@@ -668,5 +668,5 @@ do_ "ufw allows alertmanager 9093 on tailnet" bash -c 'ufw show added | grep -q 
 do_ "ufw allows grafana 3000 on tailnet" bash -c 'ufw show added | grep -q "tailscale0.*3000"'
 # --- MagicDNS: the scrape config and the AM target are all names ---
 do_ "MagicDNS resolves scrape targets (container/bouncer/storage/desktop)" bash -c 'for h in container bouncer storage desktop; do getent hosts "$h" >/dev/null || exit 1; done'
-log "MANUAL follow-ups: none outstanding (grafana admin password changed, target-health evidence read, desktop ufw enable landed via ufw-desktop.sh; all closed Nov 30 2026)"
+log "no outstanding manual follow-ups (grafana admin password, target-health evidence, desktop ufw all closed Nov 30 2026; the former MANUAL follow-ups banner is retired by this commit)"
 finish
