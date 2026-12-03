@@ -88,6 +88,29 @@ printf 'meshgraph_mupip_backup_ts %s\nmeshgraph_restic_last_snapshot_ts %s\n' "$
     > "$TEXTFILE/ils_backup.prom.tmp"
 mv "$TEXTFILE/ils_backup.prom.tmp" "$TEXTFILE/ils_backup.prom"
 echo "ils-backup: OK backup_ts=$ts"
+# Stale journal sweep (folded in Dec 3 2026; was a manual evidence-first
+# purge protocol after the Dec 1 23:50 journal switch left ~1.9GB of
+# timestamped .mjl_* residue): those files are crash-replay leftovers
+# from journal switches; after THIS run's restic-verified backup they
+# are redundant - the nightly backup is the designed RPO posture (see
+# the NO-journal-extract decision above). Guards, in order:
+#   1. placement: runs only AFTER the success evidence above; any
+#      earlier failure (mupip, restic) bails before the sweep exists.
+#   2. pattern: only *.mjl_* (switched-away generations); the ACTIVE
+#      journals are plain *.mjl and cannot match.
+#   3. age: -mmin +1440 (24h) so a same-run journal switch artifact is
+#      never touched, only certainly-stale generations.
+#   4. non-fatal: disk hygiene must not poison an already-emitted
+#      success - a sweep problem logs a warning, the run stays OK.
+sweep=$(find /var/lib/yottadb/ols -name '*.mjl_*' -mmin +1440 -print 2>/dev/null || true)
+if [ -n "$sweep" ]; then
+    n=$(printf '%s\n' $sweep | wc -l)
+    bytes=$(du -cb -- $sweep 2>/dev/null | tail -1 | cut -f1)
+    rm -f -- $sweep
+    echo "ils-backup: journal sweep removed $n stale journal file(s), ${bytes:-0} bytes freed"
+else
+    echo "ils-backup: journal sweep: nothing stale"
+fi
 BACKUP_EOF
     lxc file push /tmp/ils-backup.sh "$ILS_CT/usr/local/sbin/ils-backup.sh"
     lxc exec "$ILS_CT" -- chmod +x /usr/local/sbin/ils-backup.sh
@@ -225,6 +248,12 @@ if schema_annex_ready; then
     do_ "restore-drill cron present" lxc exec "$ILS_CT" -- grep -qF "$DRILL_LINE" /etc/cron.d/ils-backup
 else
     drift "restore-drill cron gated until Phase 1 schema annex (/var/lib/yottadb/ols/entity.dat absent)"
+fi
+# The staged backup script must carry the stale journal sweep (the
+# find/mjl_* needle catches it; a guest-side edit that removed it is
+# honest drift, not a silent pass).
+if schema_annex_ready; then
+    do_ "journal sweep staged in ils-backup.sh" lxc exec "$ILS_CT" -- grep -qF 'mjl_*' /usr/local/sbin/ils-backup.sh
 fi
 # Immediate evidence (the watch/perf pattern): with the annex present an
 # apply runs the REAL backup and then the REAL drill once, so the first
