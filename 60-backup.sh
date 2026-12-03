@@ -93,16 +93,24 @@ echo "ils-backup: OK backup_ts=$ts"
 # timestamped .mjl_* residue): those files are crash-replay leftovers
 # from journal switches; after THIS run's restic-verified backup they
 # are redundant - the nightly backup is the designed RPO posture (see
-# the NO-journal-extract decision above). Guards, in order:
+# the NO-journal-extract decision above). LIVE FACT (first armed run,
+# Dec 3 18:07 UTC): mupip backup -online switches the journal of EVERY
+# journaled region (9 FILERENAME/JNLCREATE pairs per run), so each
+# nightly backup CREATES 9 fresh .mjl_* generations - 6 under ols/
+# plus ydb.mjl, %ydbaim.mjl and %ydbocto.mjl in /var/lib/yottadb/
+# itself; the sweep root is therefore the WHOLE /var/lib/yottadb tree
+# (an ols/-only root was the live-caught gap: the aux regions' residue
+# would accumulate unbounded). Guards, in order:
 #   1. placement: runs only AFTER the success evidence above; any
 #      earlier failure (mupip, restic) bails before the sweep exists.
 #   2. pattern: only *.mjl_* (switched-away generations); the ACTIVE
 #      journals are plain *.mjl and cannot match.
 #   3. age: -mmin +1440 (24h) so a same-run journal switch artifact is
-#      never touched, only certainly-stale generations.
+#      never touched - proven live: the first run's own 9 fresh
+#      artifacts survived it; steady state is ~2 generations live.
 #   4. non-fatal: disk hygiene must not poison an already-emitted
 #      success - a sweep problem logs a warning, the run stays OK.
-sweep=$(find /var/lib/yottadb/ols -name '*.mjl_*' -mmin +1440 -print 2>/dev/null || true)
+sweep=$(find /var/lib/yottadb -name '*.mjl_*' -mmin +1440 -print 2>/dev/null || true)
 if [ -n "$sweep" ]; then
     n=$(printf '%s\n' $sweep | wc -l)
     bytes=$(du -cb -- $sweep 2>/dev/null | tail -1 | cut -f1)
