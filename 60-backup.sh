@@ -33,6 +33,11 @@ if [[ "$MODE" == "apply" ]]; then
     # could not distinguish "no snapshots" from "no jq").
     lxc exec "$ILS_CT" -- apt-get install -y restic jq
     lxc exec "$ILS_CT" -- mkdir -p "$TEXTFILE_DIR" /var/log/ils
+    # One-time legacy cleanup (Dec 10 2026): the failed Dec 10 02:30 run
+    # left ~15G of staging stranded on the OLD tmpfs path; free /tmp for
+    # transient work again (rm -rf on a missing dir is a no-op, exit 0).
+    lxc exec "$ILS_CT" -- rm -rf /tmp/ils-backup-snapshot
+    echo "apply: legacy /tmp/ils-backup-snapshot staging removed (if present)"
     cat > /tmp/ils-backup.sh << 'BACKUP_EOF'
 #!/usr/bin/env bash
 # Nightly coordinated backup: online mupip backup of EVERY region, then
@@ -62,9 +67,26 @@ export ydb_dist="$d" ydb_gbldir=/var/lib/yottadb/ols/ils.gld
 export RESTIC_REPOSITORY="sftp:ils@storage:/srv/ils-restic"
 export RESTIC_PASSWORD_FILE="/etc/ils/restic.passwd" # chmod 600, root-only (secret file, not in repo)
 TEXTFILE=/var/lib/prometheus-node-exporter/textfile
-SNAP=/tmp/ils-backup-snapshot
+SNAP=/var/tmp/ils-backup-snapshot
 mkdir -p "$TEXTFILE" "$SNAP"
 rm -rf "$SNAP"/*
+# SPACE GATE (added Dec 10 2026): the Dec 10 02:30 run died live at the
+# zchg.dat staging copy - "cp: error writing ... No space left on device"
+# (backup.log): the corpus (entity.dat 19.44GB apparent + zchg.dat 1.32GB)
+# outgrew the 16G tmpfs at /tmp, so staging now lives on DISK (/var/tmp;
+# same pre/post cleanup, prom + restic semantics unchanged). The gate
+# measures allocated need (du) + 10% against df avail and bails LOUDLY
+# before mupip touches anything; per the honest failure contract nothing
+# is written on bail, so BackupAge still fires at 26h.
+DB_ROOT=/var/lib/yottadb/ols
+YDB_AUX=/var/lib/yottadb
+need=$(du -csB1 "$DB_ROOT"/*.dat "$YDB_AUX"/ydb.dat "$YDB_AUX"/%ydb*.dat 2>/dev/null | tail -1 | cut -f1 || true)
+avail=$(df -B1 --output=avail /var/tmp | tail -1)
+if [ -z "$need" ] || [ -z "$avail" ] || [ "$avail" -lt $((need + need / 10)) ]; then
+    echo "ils-backup: space gate: need=${need:-0}B avail=${avail:-0}B on /var/tmp - bailing before mupip" >&2
+    exit 1
+fi
+echo "ils-backup: space gate ok: need=${need}B avail=${avail}B on /var/tmp"
 echo "ils-backup: mupip backup -online '*' -> $SNAP"
 "$ydb_dist/mupip" backup -online "*" "$SNAP"
 # The gld rides along: the one non-regenerable map of the region layout.
@@ -139,8 +161,22 @@ export ydb_dist="$d" ydb_gbldir=/var/lib/yottadb/ols/ils.gld
 export RESTIC_REPOSITORY="sftp:ils@storage:/srv/ils-restic"
 export RESTIC_PASSWORD_FILE="/etc/ils/restic.passwd"
 TEXTFILE=/var/lib/prometheus-node-exporter/textfile
-SCRATCH=/tmp/restore-drill
+SCRATCH=/var/tmp/restore-drill
 rm -rf "$SCRATCH"; mkdir -p "$SCRATCH" "$TEXTFILE"
+# SPACE GATE (added Dec 10 2026): the drill restores the full snapshot
+# into SCRATCH; at the measured corpus size (~17.4GB of .dat) it no longer
+# fits the 16G tmpfs either (the Dec 6 drill fit; entity.dat has grown
+# since). Same disk-backed scratch + measured gate as ils-backup.sh. On
+# bail the EXIT trap still records the failure -> RestoreDrillFailed.
+DB_ROOT=/var/lib/yottadb/ols
+YDB_AUX=/var/lib/yottadb
+need=$(du -csB1 "$DB_ROOT"/*.dat "$YDB_AUX"/ydb.dat "$YDB_AUX"/%ydb*.dat 2>/dev/null | tail -1 | cut -f1 || true)
+avail=$(df -B1 --output=avail /var/tmp | tail -1)
+if [ -z "$need" ] || [ -z "$avail" ] || [ "$avail" -lt $((need + need / 10)) ]; then
+    echo "ils-restore-drill: space gate: need=${need:-0}B avail=${avail:-0}B on /var/tmp - bailing before restore" >&2
+    exit 1
+fi
+echo "ils-restore-drill: space gate ok: need=${need}B avail=${avail}B on /var/tmp"
 drill_finish() {
     ec=$?
     printf 'meshgraph_restore_drill_exit %s\n' "$ec" \
@@ -248,7 +284,7 @@ if schema_annex_ready; then
 else
     drift "backup cron gated until Phase 1 schema annex (/var/lib/yottadb/ols/entity.dat absent)"
 fi
-# Scheduled restore drill (weekly Sunday 03:30 UTC, to /tmp inside the
+# Scheduled restore drill (weekly Sunday 03:30 UTC, to /var/tmp inside the
 # guest, verify + discard). Existence guard INSIDE the guest: the disarm
 # above may have just removed the cron file, and lxc exec relays the
 # guest's stderr to the terminal (found live Nov 29 2026).
