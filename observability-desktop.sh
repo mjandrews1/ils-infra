@@ -321,10 +321,13 @@ groups:
   # every series below is produced by the 96 emitter on each observed
   # host (container, bouncer, storage, desktop; dailydriver is outside
   # the scrape config). Until 96 lands on a node its fleet series are
-  # ABSENT - honest absence, never lying zeros - and FleetEmitterMissing
-  # is the tripwire that the collectors actually landed (one warning per
-  # node that has not run 96; do not apply this rules file fleet-wide
-  # without the collectors unless you want that warning on purpose).
+  # ABSENT - honest absence, never lying zeros. FleetEmitterMissing is
+  # the global tripwire: absent() carries no labels, so it fires ONCE
+  # while NO node has ever emitted (any single node running 96 clears
+  # it); PER-NODE coverage comes from FleetEmitterStale, whose probe_ts
+  # carries instance labels. Apply order rides the Dec 16 plan: 96 on
+  # all four nodes BEFORE this rules file, or FleetEmitterMissing warns
+  # on purpose until they land.
   - name: ils-fleet
     rules:
       - alert: FleetEmitterMissing
