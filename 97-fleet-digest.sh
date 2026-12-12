@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# 97-fleet-digest.sh - fleet-watch part 2a (Dec 11 2026 design): the
+# daily fleet digest on the desktop loghost. Companion to
+# 96-fleetwatch.sh (the per-node collectors): 96 measures per-node into
+# Prometheus; this one writes the daily FORENSIC record from the
+# central journal - the Dec 9 security audit's own grep shapes,
+# automated - one dated file per day, so the audit never has to be run
+# by hand again and every day's evidence survives independent of the
+# TSDB (the Nov 30 lesson: forensics is what the loghost exists for).
+#
+# WHAT IT STAGES: /usr/local/sbin/ils-fleet-digest.sh (the emitter) +
+# /etc/cron.d/ils-fleet-digest (daily 05:00 UTC; the loghost freshness
+# cron precedent - cron.d files must be 644, cron ignores 600/640).
+# 05:00 UTC is deliberately AFTER the 03:30 Sunday restore drill and
+# BEFORE the day's use: the digest always contains a full drill run.
+#
+# HONEST BOUNDARIES (fleet-watch design rulings):
+#  - caddy's access log is file-borne on bouncer, NOT journald, and the
+#    fleet SSH key fix is still queued - the digest does NOT touch it;
+#    the 96 bouncer collector covers it (whole-file counts + cert days).
+#  - A host whose remote journal is missing gets state=absent, never
+#    zeros; zeros are measurements (the 96 contract).
+#  - ufw WAN drops are MEASURE-FIRST: counted and censused here, no
+#    alarm until a baseline week picks a drift threshold.
+#  - The monthly rollup's EMAIL delivery rides the Phase 4 channel and
+#    only when it is ARMED (alertmanager's rendered config carries
+#    smtp.zoho.com:587 - observability-desktop.sh arms it when Mark's
+#    secret is staged); unarmed, the rollup is filed and the file notes
+#    the channel is dark. No parallel SMTP client, no secret handling
+#    here: one channel, the one Phase 4 owns.
+#
+# FILE CONTRACT (the rollup greps these): each host contributes one
+#   CENSUS host=<h> state=ok|absent sshd_failpw=<n> sshd_ext=<n> ufw_wan=<n> f2b_lines=<n>
+# line per digest file (state=absent lines carry no counters). Rollups
+#   rollup-<YYYY-MM>.txt carry ROLLUP host=<h> <key>=<n|absent> lines.
+source "$(dirname "$0")/common.sh"; require_root
+[[ "$(hostname -s)" == "desktop" ]] || { log "97-fleet-digest.sh is for desktop only (this host: $(hostname -s)); refusing"; exit 3; }
+DIGEST_DIR=/var/log/ils-fleet
+EMITTER=/usr/local/sbin/ils-fleet-digest.sh
+CRON="0 5 * * * root $EMITTER >> /var/log/ils-fleet/digest-cron.log 2>&1"
+if [[ "$MODE" == "apply" ]]; then
+    mkdir -p "$DIGEST_DIR"
+    chmod 700 "$DIGEST_DIR"
+    cat > "$EMITTER" << 'DIGEST_EOF'
+#!/usr/bin/env bash
+# ils-fleet-digest.sh - daily fleet digest emitter (staged by
+# 97-fleet-digest.sh, run by /etc/cron.d/ils-fleet-digest at 05:00 UTC).
+# Runs on the desktop loghost ONLY: reads the central journal - the
+# remote per-peer journals (SplitMode=host; per-host separation is by
+# _HOSTNAME at query time, the loghost freshness emitter's proven
+# shape; the ils guest shares the container host's file) plus desktop's
+# own local journal - and writes one dated digest file per day under
+# /var/log/ils-fleet. On the first of the month, rolls the PREVIOUS
+# month's CENSUS lines into a rollup file and delivers it via the armed
+# Phase 4 channel (if armed). Sections are the Dec 9 audit's grep
+# shapes, the same shapes the 96-fleetwatch collectors use.
+set -u
+REMOTE_DIR="/var/log/journal/remote"
+DIGEST_DIR="/var/log/ils-fleet"
+AM_CFG="/etc/alertmanager/alertmanager.yml"
+TIP="$(tailscale ip -4 2>/dev/null || true)"
+mkdir -p "$DIGEST_DIR"
+chmod 700 "$DIGEST_DIR"
+d="$(date -u +%F)"
+now="$(date -u +%FT%TZ)"
+out="$DIGEST_DIR/digest-$d.txt"
+tmp="$out.tmp"
+jf="$(mktemp)"
+trap 'rm -f "$jf" "$jf.f2b"' EXIT
+
+host_section() {
+    # $1 host name, $2 local|remote
+    h="$1"; mode="$2"
+    printf '\n=== host=%s (%s journal) ===\n' "$h" "$mode"
+    if [ "$mode" = remote ] && ! compgen -G "$REMOTE_DIR/remote-*.journal" >/dev/null; then
+        printf '(no remote journal files received - forwarder down? state=absent)\n'
+        printf 'CENSUS host=%s state=absent\n' "$h"
+        return 0
+    fi
+    if [ "$mode" = local ]; then
+        journalctl --since=-24h --no-pager 2>/dev/null > "$jf" || true
+        journalctl --since=-24h --no-pager -u fail2ban 2>/dev/null > "$jf.f2b" || true
+    else
+        journalctl --file="$REMOTE_DIR/remote-*.journal" "_HOSTNAME=$h" --since=-24h --no-pager 2>/dev/null > "$jf" || true
+        journalctl --file="$REMOTE_DIR/remote-*.journal" "_HOSTNAME=$h" "_SYSTEMD_UNIT=fail2ban.service" --since=-24h --no-pager 2>/dev/null > "$jf.f2b" || true
+    fi
+    # --- sshd failed passwords: full lines + external-source census ---
+    scan="$(grep -a "Failed password for" "$jf" || true)"
+    total="$(printf '%s\n' "$scan" | grep -c . || true)"
+    ext="$(printf '%s\n' "$scan" | grep -ao "from [0-9.]*" | awk '{print $2}' | grep -v "^100\." || true)"
+    extn="$(printf '%s\n' "$ext" | grep -c . || true)"
+    printf 'sshd "Failed password" lines (24h): %s (external non-tailnet sources: %s; tailnet-only listeners make any external hit anomalous)\n' "$total" "$extn"
+    if [ -n "$scan" ]; then
+        printf '%s\n' "$scan" | head -500
+        [ "$total" -gt 500 ] && printf '(showing first 500 of %s lines)\n' "$total"
+    fi
+    if [ "$extn" -gt 0 ]; then
+        printf 'external sources (top 20):\n'
+        printf '%s\n' "$ext" | sort | uniq -c | sort -rn | head -20
+    fi
+    # --- ufw WAN blocks: census only, MEASURE-FIRST, no alarm ---
+    kscan="$(grep -a "UFW BLOCK" "$jf" || true)"
+    ktotal="$(printf '%s\n' "$kscan" | grep -c . || true)"
+    wan="$(printf '%s\n' "$kscan" | grep -ao "SRC=[0-9.]*" | cut -d= -f2 | grep -v "^100\." || true)"
+    wann="$(printf '%s\n' "$wan" | grep -c . || true)"
+    printf 'UFW BLOCK lines (24h): %s (WAN non-tailnet sources: %s; measure-first, drift threshold comes after a baseline week)\n' "$ktotal" "$wann"
+    if [ "$wann" -gt 0 ]; then
+        printf 'WAN sources (top 20):\n'
+        printf '%s\n' "$wan" | sort | uniq -c | sort -rn | head -20
+    fi
+    # --- fail2ban unit lines (present only where fail2ban runs) ---
+    f2bn="$(wc -l < "$jf.f2b" 2>/dev/null)"
+    f2bn="${f2bn:-0}"
+    printf 'fail2ban unit lines (24h): %s\n' "$f2bn"
+    [ "$f2bn" -gt 0 ] && head -200 "$jf.f2b"
+    printf 'CENSUS host=%s state=ok sshd_failpw=%s sshd_ext=%s ufw_wan=%s f2b_lines=%s\n' "$h" "$total" "$extn" "$wann" "$f2bn"
+}
+
+: > "$tmp"
+{
+    printf 'ILS fleet digest %s (window: 24h to %s; loghost: desktop)\n' "$d" "$now"
+    printf 'sources: %s (remote peers) + local journal; shapes: the Dec 9 audit (96-fleetwatch siblings)\n' "$REMOTE_DIR"
+    for h in container storage bouncer dailydriver ils; do host_section "$h" remote; done
+    host_section desktop local
+    printf '\n=== end of digest ===\n'
+} >> "$tmp"
+mv "$tmp" "$out"
+
+# --- monthly rollup (first of the month): digest-of-digests over the
+# PREVIOUS month's CENSUS lines. Delivered by email only when the
+# Phase 4 channel is armed (the rendered config carries the smarthost);
+# unarmed, filed only with an explicit note. ---
+dom="$(date -u +%d)"
+if [ "$dom" = "01" ]; then
+    pm="$(date -u -d "$(date -u +%Y-%m-15) -1 month" +%Y-%m)"
+    roll="$DIGEST_DIR/rollup-$pm.txt"
+    rtmp="$roll.tmp"
+    {
+        printf 'ILS fleet digest rollup for %s (generated %s)\n' "$pm" "$(date -u +%FT%TZ)"
+        grep -h "^CENSUS " "$DIGEST_DIR"/digest-$pm-*.txt 2>/dev/null || true
+        printf '%s\n' '---'
+        grep -h "^CENSUS " "$DIGEST_DIR"/digest-$pm-*.txt 2>/dev/null | awk '
+            {
+                h = "unknown"
+                for (i = 1; i <= NF; i++) {
+                    split($i, kv, "=")
+                    if (kv[1] == "host") h = kv[2]
+                    if (kv[1] == "state" && kv[2] == "ok") seen[h] = 1
+                    if (kv[1] == "sshd_failpw" || kv[1] == "sshd_ext" || kv[1] == "ufw_wan" || kv[1] == "f2b_lines")
+                        cnt[h SUBSEP kv[1]] += kv[2] + 0
+                }
+            }
+            END {
+                n = split("container storage bouncer dailydriver ils desktop", hosts, " ")
+                m = split("sshd_failpw sshd_ext ufw_wan f2b_lines", keys, " ")
+                for (hi = 1; hi <= n; hi++)
+                    for (ki = 1; ki <= m; ki++) {
+                        k = hosts[hi] SUBSEP keys[ki]
+                        if (hosts[hi] in seen)
+                            printf "ROLLUP host=%s %s=%s\n", hosts[hi], keys[ki], (k in cnt) ? cnt[k] : 0
+                        else
+                            printf "ROLLUP host=%s %s=absent\n", hosts[hi], keys[ki]
+                    }
+            }'
+    } > "$rtmp"
+    mv "$rtmp" "$roll"
+    if grep -q "smtp.zoho.com:587" "$AM_CFG" 2>/dev/null; then
+        summary="rollup-$pm (full file: $roll): $(grep "^ROLLUP " "$roll" | tr '\n' ';' | cut -c1-300)"
+        ends="$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%S.000Z)"
+        if curl -fs -XPOST "http://$TIP:9093/api/v2/alerts" -H 'Content-Type: application/json' \
+            -d "[{\"labels\":{\"alertname\":\"FleetDigestMonthly\",\"severity\":\"warning\",\"instance\":\"desktop\"},\"annotations\":{\"summary\":\"$summary\"},\"endsAt\":\"$ends\"}]" 2>/dev/null; then
+            printf 'rollup delivered via armed alertmanager channel (FleetDigestMonthly; email expected at the destination)\n'
+        else
+            printf 'NOTE: rollup delivery failed (alertmanager API unreachable); rollup stays filed at %s\n' "$roll"
+        fi
+    else
+        printf 'NOTE: alertmanager Phase 4 routing not armed; rollup filed only: %s\n' "$roll"
+    fi
+fi
+
+# --- retention: 95 days of daily digests; rollups are kept forever ---
+find "$DIGEST_DIR" -maxdepth 1 -name 'digest-????-??-??.txt' -mtime +95 -delete
+DIGEST_EOF
+    chmod 755 "$EMITTER"
+    printf '%s\n' "$CRON" > /etc/cron.d/ils-fleet-digest
+    chmod 644 /etc/cron.d/ils-fleet-digest
+    # Immediate evidence (the 60-backup pattern): the REAL digest runs
+    # NOW instead of waiting for the 05:00 cron, so the first file
+    # lands and a broken emitter aborts the apply loudly.
+    "$EMITTER"
+fi
+do_ "digest emitter staged" test -x "$EMITTER"
+do_ "digest cron present (daily 05:00 UTC)" grep -qF "$CRON" /etc/cron.d/ils-fleet-digest
+do_ "digest directory present, mode 700" bash -c 'test -d "$0" && [ "$(stat -c %a "$0")" = 700 ]' "$DIGEST_DIR"
+do_ "a digest file exists (today or yesterday)" bash -c 'test -s "$0/digest-$(date -u +%F).txt" || test -s "$0/digest-$(date -u -d yesterday +%F).txt"' "$DIGEST_DIR"
+do_ "the newest digest carries CENSUS lines" bash -c 'f="$0/digest-$(date -u +%F).txt"; [ -s "$f" ] || f="$0/digest-$(date -u -d yesterday +%F).txt"; grep -q "^CENSUS " "$f"' "$DIGEST_DIR"
+finish

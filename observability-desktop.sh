@@ -20,9 +20,17 @@
 # under /var/lib/prometheus is REGENERABLE and deliberately outside any
 # restic policy.
 #
-# Alertmanager Phase 1: alerts are VISIBLE in the Prometheus and
-# Alertmanager UIs but nobody is paged - real routing is Phase 4 by
-# design; the empty receiver is a deliberate no-op, not an accident.
+# Alertmanager Phase 4 (fleet-watch slice, Dec 11 2026): this script now
+# ARMS the real routing when Mark's Zoho app password is staged root-only
+# at /root/ils-secrets/zoho-smtp.pass (600; the restic.passwd precedent:
+# the secret NEVER enters the repo - it renders at apply into a generated
+# config that is 640 root:alertmanager). Secret ABSENT = the Phase 1
+# no-op stays (alerts visible in the UIs, nobody paged). Network leg
+# proven Dec 11 2026: desktop -> smtp.zoho.com:587 STARTTLS conversation
+# completes (221 close, reproducible). Email contract: critical immediate
+# (group_wait 0s, repeat 1h), warnings grouped (repeat 4h). The armed
+# apply posts ONE real test alert (ChannelTest) through the real route -
+# the POST is machine-verified, the inbox is the human proof.
 source "$(dirname "$0")/common.sh"; require_root
 [[ "$(hostname -s)" == "desktop" ]] || { log "observability-desktop.sh is for desktop only (this host: $(hostname -s)); refusing"; exit 3; }
 TIP="$(tailscale ip -4)"
@@ -266,6 +274,39 @@ groups:
           severity: warning
         annotations:
           summary: "MARC monthly refresh has not succeeded for {{ $value }}s (dead cron?)"
+      # The three new weekly sources (74-refresh.sh, the issue-3 refresh
+      # slice Dec 9 2026): pubmed-supplement Tue 03:20 UTC, ctis Tue
+      # 03:40 UTC, coverage Tue 04:30 UTC - all weekly, so all three get
+      # the 8-day budget (691200s, the PerfStale precedent: the slot
+      # plus one day of grace for a down node). The coverage run drains
+      # LAST by design, after every refresh leg, so its staleness means
+      # "the whole Tuesday cycle is late", not just one leg. Until this
+      # rules edit landed, the coverage ledger's own STALE verdict was
+      # the interim dead-cron alarm (the 74-refresh comment); these are
+      # the queued permanent form. Series contract: the guest wrapper
+      # writes meshgraph_refresh_last_success{source="..."} only on
+      # success, so a dead cron reads STALE via the old timestamp.
+      - alert: RefreshStalePubmedSupplement
+        expr: time() - meshgraph_refresh_last_success{source="pubmed-supplement"} > 691200
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "pubmed-supplement refresh has not succeeded for {{ $value }}s (dead cron?)"
+      - alert: RefreshStaleCtis
+        expr: time() - meshgraph_refresh_last_success{source="ctis"} > 691200
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ctis refresh has not succeeded for {{ $value }}s (dead cron?)"
+      - alert: RefreshStaleCoverage
+        expr: time() - meshgraph_refresh_last_success{source="coverage"} > 691200
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "coverage ledger has not run for {{ $value }}s (whole Tuesday cycle late?)"
       - alert: RefreshFailed
         expr: meshgraph_refresh_success == 0
         for: 5m
@@ -273,12 +314,136 @@ groups:
           severity: warning
         annotations:
           summary: "data refresh failed for source {{ $labels.source }} (see /var/log/ils/refresh.log in the guest)"
+  # Fleet-watch (96-fleetwatch.sh collector + 97-fleet-digest.sh digest,
+  # the Dec 11 2026 slice; rules authored with them but the collectors
+  # are NOT applied until after the Dec 16 proof - see the apply plan
+  # in the design log). Series-name contract (the run_bench.py lesson):
+  # every series below is produced by the 96 emitter on each observed
+  # host (container, bouncer, storage, desktop; dailydriver is outside
+  # the scrape config). Until 96 lands on a node its fleet series are
+  # ABSENT - honest absence, never lying zeros - and FleetEmitterMissing
+  # is the tripwire that the collectors actually landed (one warning per
+  # node that has not run 96; do not apply this rules file fleet-wide
+  # without the collectors unless you want that warning on purpose).
+  - name: ils-fleet
+    rules:
+      - alert: FleetEmitterMissing
+        expr: absent(meshgraph_fleet_probe_ts)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "no fleet emitter metric has ever been recorded (96-fleetwatch not applied?)"
+      # Timer-death class (the 73-timed lesson): 5-min emitter cadence,
+      # so 900s means at least 3 missed ticks. Per-instance by
+      # construction (one emitter per host).
+      - alert: FleetEmitterStale
+        expr: time() - meshgraph_fleet_probe_ts > 900
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "fleet emitter not run for {{ $value }}s on {{ $labels.instance }} (dead timer?)"
+      # External sshd hits are anomalous BY CONSTRUCTION: every fleet
+      # sshd listener is tailnet-only and the Dec 9 audit baseline is
+      # EXACTLY 0 external failed-passwords, so any nonzero reading is a
+      # port-exposure event, not noise: critical, no for-clause delay.
+      - alert: FleetSshdExtFailpw
+        expr: meshgraph_fleet_sshd_ext_failpw_24h > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} external (non-tailnet) sshd failed-password hits on {{ $labels.instance }} in 24h (tailnet-only listener!)"
+      - alert: F2bBanned
+        expr: meshgraph_fleet_f2b_banned > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "fail2ban jail {{ $labels.jail }} holds {{ $value }} banned IP(s) on {{ $labels.instance }}"
+      # Whole-file counts (the series names deliberately claim no
+      # window; the window is the access log's own rotation policy).
+      - alert: Caddy5xx
+        expr: meshgraph_fleet_caddy_5xx > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} caddy 5xx lines on {{ $labels.instance }} (whole-file count)"
+      # LE renews ~30 days out, so <21 days means renewal is FAILING
+      # (two missed renewal windows). The cert-days series is emitted
+      # only while 443 answers, so a dead listener reads as absence;
+      # FleetEmitterStale covers the emitter, this covers the cert.
+      - alert: CaddyCertExpiry
+        expr: meshgraph_fleet_caddy_cert_days < 21
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} days left on the bouncer 443 cert (LE renewal failing)"
+      # ufw WAN drops (meshgraph_fleet_ufw_wan_block_24h): MEASURE-FIRST,
+      # deliberately NO alert rule - the Dec 9 baseline is 0 and a drift
+      # threshold is chosen only after a baseline week of data (the
+      # fleet-watch ruling). The daily digest (97-fleet-digest.sh)
+      # censuses the sources meanwhile.
 EOF
-    cat > "$AETC/alertmanager.yml" << 'EOF'
-# Phase 1: alert VISIBILITY only. Nobody is paged - real routing
-# (email / push) is Phase 4 by design. The empty receiver is a
-# deliberate no-op; alerts are visible in the Prometheus (:9090) and
-# Alertmanager (:9093) UIs, tailnet-only.
+    # Phase 4 routing (fleet-watch slice, Dec 11 2026): ARMED WHEN THE
+    # SECRET IS PRESENT. Mark's Zoho app password lives root-only at
+    # /root/ils-secrets/zoho-smtp.pass (600) - the restic.passwd
+    # precedent: it never enters the repo; it renders here into the
+    # generated config (640 root:alertmanager; Zoho app passwords are
+    # alnum-with-spaces, safe inside the double-quoted YAML scalar).
+    # Absent secret = the Phase 1 no-op stays, verbatim. The armed
+    # route policy: critical immediate (group_wait 0s, repeat 1h),
+    # warnings grouped (group_wait 30s, repeat 4h).
+    ZOHO_SECRET=/root/ils-secrets/zoho-smtp.pass
+    ZOHO_FROM=mjandrews@zohomail.com
+    if [[ -r "$ZOHO_SECRET" ]]; then
+        ZOHO_PASS="$(tail -1 "$ZOHO_SECRET")"
+        # UNQUOTED heredoc: ${ZOHO_PASS} / ${ZOHO_FROM} render; nothing
+        # else in the body contains a literal $.
+        cat > "$AETC/alertmanager.yml" << EOF
+# Phase 4 (armed): route to ${ZOHO_FROM} via Zoho's authenticated relay
+# (smtp.zoho.com:587, STARTTLS; network leg proven Dec 11 2026). Severity
+# policy: critical immediate (group_wait 0s, repeat 1h), warnings
+# grouped (repeat 4h). RENDERED AT APPLY by observability-desktop.sh
+# from the root-only secret - never commit or paste this file.
+global:
+  resolve_timeout: 5m
+  smtp_smarthost: "smtp.zoho.com:587"
+  smtp_from: ${ZOHO_FROM}
+  smtp_auth_username: ${ZOHO_FROM}
+  smtp_auth_password: "${ZOHO_PASS}"
+  smtp_require_tls: true
+route:
+  group_by: ['alertname']
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  receiver: email
+  routes:
+    - matchers:
+        - severity = "critical"
+      receiver: email
+      group_wait: 0s
+      repeat_interval: 1h
+receivers:
+  - name: email
+    email_configs:
+      - to: ${ZOHO_FROM}
+        send_resolved: true
+inhibit_rules: []
+EOF
+        chown root:alertmanager "$AETC/alertmanager.yml"
+        chmod 640 "$AETC/alertmanager.yml"
+    else
+        cat > "$AETC/alertmanager.yml" << 'EOF'
+# Phase 1: alert VISIBILITY only. Nobody is paged - the real routing
+# (Phase 4) arms itself when /root/ils-secrets/zoho-smtp.pass (600,
+# Mark's Zoho app password) is staged; this file is then re-rendered
+# with the Zoho smarthost by the apply. Until then: the empty receiver
+# is a deliberate no-op; alerts are visible in the Prometheus (:9090)
+# and Alertmanager (:9093) UIs, tailnet-only.
 global:
   resolve_timeout: 5m
 route:
@@ -291,6 +456,7 @@ receivers:
   - name: phase1-log
 inhibit_rules: []
 EOF
+    fi
 fi
 # --- systemd units (written every apply; restart picks up edits) ---
 if [[ "$MODE" == "apply" ]]; then
@@ -344,6 +510,27 @@ do_ "prometheus API answers on tailnet" bash -c 'for i in 1 2 3 4 5 6 7 8 9 10 1
 do_ "alertmanager config valid (amtool check-config)" "$ADIR/amtool" check-config "$AETC/alertmanager.yml"
 do_ "alertmanager active" systemctl is-active alertmanager
 do_ "alertmanager UI answers on tailnet" bash -c 'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do curl -fs -o /dev/null "http://$0:9093/" && exit 0; sleep 1; done; exit 1' "$TIP"
+# --- Phase 4 armed state: verify whatever the render produced, and at
+# apply POST one real test alert through the real route. The armed
+# state is a FILE fact (the secret existed at render), so both branches
+# verify honestly. The POST being accepted proves alertmanager took the
+# alert; the INBOX (firing email now, resolved email ~2 min later,
+# send_resolved: true) is the human half of the proof - amtool cannot
+# read a mailbox. endsAt +2 min makes the test self-resolving so the
+# alert stream is not polluted past the test.
+if grep -q "smtp.zoho.com:587" "$AETC/alertmanager.yml" 2>/dev/null; then
+    do_ "phase 4 routing armed: zoho smarthost rendered" file_contains "$AETC/alertmanager.yml" "smtp.zoho.com:587"
+    do_ "armed config is 640 root:alertmanager" bash -c '[[ "$(stat -c %a "$0")" == 640 && "$(stat -c %U:%G "$0")" == "root:alertmanager" ]]' "$AETC/alertmanager.yml"
+    if [[ "$MODE" == "apply" ]]; then
+        ENDS="$(date -u -d '+2 minutes' +%Y-%m-%dT%H:%M:%S.000Z)"
+        do_ "channel test alert accepted (ChannelTest; expect firing + resolved emails at mjandrews@zohomail.com)" \
+            curl -fs -XPOST "http://${TIP}:9093/api/v2/alerts" -H 'Content-Type: application/json' \
+            -d "[{\"labels\":{\"alertname\":\"ChannelTest\",\"severity\":\"critical\",\"instance\":\"desktop\"},\"annotations\":{\"summary\":\"ILS phase 4 routing armed at apply $(date -u +%FT%TZ) - this is the apply-time channel test; a matching resolved email should follow within minutes\"},\"endsAt\":\"$ENDS\"}]"
+        log "phase 4 ARMED: ChannelTest posted $(date -u +%FT%TZ); CHECK THE INBOX (mjandrews@zohomail.com): firing email now, resolved email ~2 min later. If neither arrives, the channel is broken despite the 200 - see alertmanager logs."
+    fi
+else
+    do_ "phase 1 no-op intact (routing not armed; stage /root/ils-secrets/zoho-smtp.pass to arm)" file_contains "$AETC/alertmanager.yml" "phase1-log"
+fi
 # --- Grafana (official apt repo, OSS package) ---
 if [[ "$MODE" == "apply" ]]; then
     if ! file_contains /etc/apt/sources.list.d/grafana.list "apt.grafana.com"; then
