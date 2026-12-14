@@ -826,10 +826,18 @@ f2b_drill_evidence_ok() {
 }
 tls_probe_ok() { # cert chain verifies against system CAs; --resolve avoids NAT hairpin
     local d="$1"
-    # Serving slice: "/" answers the edge 404 body (the placeholder 200
-    # is gone); the probe asserts BOTH the TLS chain and the route
-    # boundary in one line.
+    # Demo slice (Dec 14 2026): "/" now answers the demo shell (200),
+    # so the boundary assertion moved with it. The TLS chain is proven
+    # by the fetch itself (curl -sS, no -k: a bad chain fails the
+    # fetch and the needle never sees output); "/" must carry the demo
+    # (single-line needle, the title line); and the route boundary is
+    # asserted on the STAFF path, which must still answer the edge
+    # 404 at every name - the actual security boundary (no WAN path
+    # to authenticated surfaces), harder evidence than the old
+    # trivial "/" 404.
     curl -sS --max-time 15 --resolve "$DDNS_HOST.$d:443:127.0.0.1" "https://$DDNS_HOST.$d/" 2>/dev/null \
+        | grep -q "MeshGraph demo" \
+    && curl -sS --max-time 15 --resolve "$DDNS_HOST.$d:443:127.0.0.1" "https://$DDNS_HOST.$d/staff/space/citation/count" 2>/dev/null \
         | grep -q "Not Found"
 }
 
