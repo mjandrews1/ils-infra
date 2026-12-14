@@ -376,6 +376,13 @@ profile caddy /usr/local/bin/caddy {
   # demo page (Dec 14 2026): read-only static shell at the root path
   # from /var/www/ils-demo; the unit's ProtectSystem=strict already
   # forbids writes there, this scopes the reads under confinement.
+  # BOTH rules required (found live Dec 14, round 3): file_server
+  # OPENS THE DIRECTORY to locate index.html - /** covers files
+  # beneath but NOT the dir open, and the kernel denied
+  # name="/var/www/ils-demo/" (edge answered 403) until the dir rule
+  # joined. The /var/lib/caddy/** pattern needs no dir rule only
+  # because caddy owns that path; this dir is root-owned.
+  /var/www/ils-demo/ r,
   /var/www/ils-demo/** r,
 
   # full network socket set: outbound TLS to api.porkbun.com + ACME,
