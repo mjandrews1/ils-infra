@@ -825,7 +825,7 @@ f2b_drill_evidence_ok() {
     grep -q "MATCH: jail ban blocks the vantage" /var/log/ils/f2b-drill.txt 2>/dev/null
 }
 tls_probe_ok() { # cert chain verifies against system CAs; --resolve avoids NAT hairpin
-    local d="$1"
+    local d="$1" attempt
     # Demo slice (Dec 14 2026): "/" now answers the demo shell (200),
     # so the boundary assertion moved with it. The TLS chain is proven
     # by the fetch itself (curl -sS, no -k: a bad chain fails the
@@ -835,10 +835,26 @@ tls_probe_ok() { # cert chain verifies against system CAs; --resolve avoids NAT 
     # 404 at every name - the actual security boundary (no WAN path
     # to authenticated surfaces), harder evidence than the old
     # trivial "/" 404.
-    curl -sS --max-time 15 --resolve "$DDNS_HOST.$d:443:127.0.0.1" "https://$DDNS_HOST.$d/" 2>/dev/null \
-        | grep -q "MeshGraph demo" \
-    && curl -sS --max-time 15 --resolve "$DDNS_HOST.$d:443:127.0.0.1" "https://$DDNS_HOST.$d/staff/space/citation/count" 2>/dev/null \
-        | grep -q "Not Found"
+    #
+    # TRANSIENT-FLAKE POLICY (found live Dec 14/15, the demo saga's
+    # closing lesson): this probe passed in an apply and DRIFTed in
+    # the check 10 s later, while steady-state re-probes (3x both
+    # legs, both domains) were all green - the failure class is a
+    # transient under the rapid loopback handshake burst of an
+    # apply-then-check sequence, not an outage. ONE retry separates
+    # the classes honestly: a real outage fails EVERY attempt and
+    # still DRIFTs; a transient passes the second attempt and no
+    # longer false-alarms on routine --check runs.
+    for attempt in 1 2; do
+        if curl -sS --max-time 15 --resolve "$DDNS_HOST.$d:443:127.0.0.1" "https://$DDNS_HOST.$d/" 2>/dev/null \
+            | grep -q "MeshGraph demo" \
+        && curl -sS --max-time 15 --resolve "$DDNS_HOST.$d:443:127.0.0.1" "https://$DDNS_HOST.$d/staff/space/citation/count" 2>/dev/null \
+            | grep -q "Not Found"; then
+            return 0
+        fi
+        [ "$attempt" -eq 2 ] || sleep 1
+    done
+    return 1
 }
 
 # --- checks (both modes) ---
