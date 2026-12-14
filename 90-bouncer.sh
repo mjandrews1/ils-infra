@@ -643,7 +643,11 @@ caddyfile_ok() {
 demo_page_ok() {
     test -s /var/www/ils-demo/index.html || return 1
     grep -q "National Library of Medicine" /var/www/ils-demo/index.html || return 1
-    grep -q "may not reflect NLM" /var/www/ils-demo/index.html
+    # single-line substring: the full phrase "may not reflect NLM"
+    # wraps across two lines in the staged HTML source, and line-based
+    # grep can never match across the wrap (found live Dec 14 2026 -
+    # the apply's own check caught it)
+    grep -q "reflect NLM's current data" /var/www/ils-demo/index.html
 }
 demo_answers_ok() {
     # local SNI probe at the edge: correct SNI + Host via --resolve to
