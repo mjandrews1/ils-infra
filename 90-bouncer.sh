@@ -57,6 +57,7 @@ source "$(dirname "$0")/common.sh"; require_root
 
 DOMAINS="flamingyak.com flamingyak.net flamingyak.org"
 DDNS_HOST="opac"
+FIRST_DOMAIN="flamingyak.com"   # demo SNI probe target (the first listed name)
 PB_API="https://api.porkbun.com/api/json/v3"
 PB_ENV_FILE="/etc/ils/porkbun.env"
 # LAN default-route interface (the tailscale direct-connection port goes
@@ -148,12 +149,22 @@ opac.flamingyak.com, opac.flamingyak.net, opac.flamingyak.org {
 	# Public anonymous surface (serving slice, Dec 1 2026): OPAC routes
 	# only, proxied to the container host's OPAC LXD proxy
 	# (75-opac-expose.sh, the ils guest behind it) over the tailnet. Two mutually
-	# exclusive handle blocks: the @public proxy, and a bare fallback
+	# exclusive handle blocks plus the demo root (below): the @public
+	# proxy, the one-file demo page at exactly "/", and a bare fallback
 	# that answers 404 AT THE EDGE for everything else - no WAN path
 	# ever reaches /staff/* (tailnet-only by design).
 	@public path /opac/*
 	handle @public {
 		reverse_proxy http://__ILS_UPSTREAM_IP__:8080
+	}
+	# Demo page (Dec 14 2026): a one-file static HTML shell that CALLS
+	# the same public /opac/* routes - no new backend surface, the API
+	# is already the whole machine surface. Served at exactly the root
+	# path from /var/www/ils-demo (staged below, AppArmor-scoped r);
+	# everything else still 404s at the edge.
+	handle / {
+		root * /var/www/ils-demo
+		file_server
 	}
 	handle {
 		respond "Not Found" 404
@@ -167,7 +178,152 @@ CADDYFILE_EOF
         exit 1
     fi
     sed -i "s/__ILS_UPSTREAM_IP__/$ILS_UPSTREAM_IP/" /etc/caddy/Caddyfile
-    log "Caddyfile staged: /opac/* -> http://$ILS_UPSTREAM_IP:8080, all else 404 at the edge"
+    log "Caddyfile staged: /opac/* -> http://$ILS_UPSTREAM_IP:8080, demo page at /, all else 404 at the edge"
+    # --- demo page (Dec 14 2026): one static file, no backend change ---
+    # The shell CALLS the same public /opac/* routes (same origin, no
+    # CORS); the API is already the whole machine surface. NLM terms:
+    # the acknowledgment + currency disclosure appear on the page AND
+    # /opac/about carries the machine-readable form.
+    install -d -m 755 /var/www/ils-demo
+    cat > /var/www/ils-demo/index.html << 'DEMO_EOF'
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ILS OPAC â MeshGraph demo</title>
+<style>
+ body { font-family: system-ui, sans-serif; margin: 0 auto; max-width: 760px;
+        padding: 1.5rem; color: #222; background: #fafaf7; line-height: 1.5; }
+ h1 { font-size: 1.4rem; margin-bottom: 0.25rem; }
+ .sub { color: #666; font-size: 0.9rem; margin-bottom: 1.25rem; }
+ .card { background: #fff; border: 1px solid #ddd; border-radius: 8px;
+         padding: 1rem 1.25rem; margin: 0.75rem 0; }
+ .card h2 { font-size: 1rem; margin: 0 0 0.5rem; }
+ code, .mono { font-family: ui-monospace, monospace; font-size: 0.85em; }
+ button.tn { font-family: ui-monospace, monospace; font-size: 0.8em; margin: 0.15rem;
+             padding: 0.15rem 0.4rem; cursor: pointer; }
+ input { font-family: ui-monospace, monospace; padding: 0.35rem; width: 11rem; }
+ .err { color: #a11; }
+ .note { color: #666; font-size: 0.8rem; }
+ table { border-collapse: collapse; width: 100%; font-size: 0.85rem; }
+ td, th { text-align: left; padding: 0.15rem 0.5rem; border-bottom: 1px solid #eee; }
+ footer { margin-top: 2rem; padding-top: 0.75rem; border-top: 1px solid #ddd;
+          font-size: 0.78rem; color: #555; }
+</style>
+</head>
+<body>
+<h1>ILS OPAC â a MeshGraph demo</h1>
+<p class="sub">Pilot serving tier of the meshgraph-ils library system.
+This page is a static shell; every answer below is fetched live from the
+same public OPAC API the page itself uses. There is no text search in
+this pilot â the corpus is served by identifier (the Phase 3 discovery
+layer adds full-text search). Server answers are window-capped.</p>
+<div class="card">
+ <h2>Look up a MeSH descriptor</h2>
+ <p><input id="dui" value="D009157" spellcheck="false">
+    <button onclick="go()">Look up</button></p>
+ <p class="note">D009157 = Myasthenia Gravis, the corpus's central
+    descriptor. Any MeSH descriptor ID works, e.g. D000747.</p>
+ <div id="desc"><p class="note">Nothing fetched yet.</p></div>
+ <p><button onclick="facet()">Show works carrying this descriptor (facet)</button></p>
+ <div id="facet"></div>
+</div>
+<div class="card">
+ <h2>Tree browse</h2>
+ <p class="note">Click a tree number in the descriptor card to walk that
+    subtree (the exact tree number plus every dot-boundary descendant).</p>
+ <div id="tree"><p class="note">Pick a descriptor first.</p></div>
+</div>
+<footer>
+ Data derived from U.S. National Library of Medicine products,
+ including PubMed, MeSH, and NLM Catalog record data. NLM does not
+ endorse this service. This copy is refreshed on a schedule and may not
+ reflect NLM's current data â <a href="/opac/about">per-source details</a>.
+ <br>Pilot demo; the full discovery interface is Phase 3. API:
+ <a href="/opac/about">/opac/about</a> Â·
+ <a href="/opac/mesh/D009157">/opac/mesh/D009157</a>
+</footer>
+<script>
+const esc = s => String(s).replace(/[&<>"']/g,
+  c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function api(path) {
+  const r = await fetch(path);
+  const body = await r.json().catch(() => ({}));
+  return { status: r.status, body };
+}
+function showErr(el, r) {
+  el.innerHTML = '<p class="err">HTTP ' + esc(r.status) + ' â ' +
+    esc(r.body && r.body.error ? r.body.error : 'no error body') + '</p>';
+}
+async function go() {
+  const dui = document.getElementById('dui').value.trim();
+  const desc = document.getElementById('desc');
+  const tree = document.getElementById('tree');
+  document.getElementById('facet').innerHTML = '';
+  tree.innerHTML = '<p class="note">Pick a tree number below.</p>';
+  if (!dui) { desc.innerHTML = '<p class="err">Enter a descriptor ID.</p>'; return; }
+  const r = await api('/opac/mesh/' + encodeURIComponent(dui));
+  if (r.status !== 200) { showErr(desc, r); return; }
+  if (!r.body.results || !r.body.results.length) {
+    desc.innerHTML = '<p class="note">No descriptor loaded for <code>' +
+      esc(dui) + '</code> (absent = an empty answer here, never an error).</p>';
+    return;
+  }
+  let h = '<table>';
+  for (const row of r.body.results) {
+    h += '<tr><td><code>' + esc(row.dui) + '</code></td><td><b>' +
+         esc(row.term) + '</b></td><td>MeSH ' + esc(row.version) + '</td></tr>';
+    h += '<tr><td></td><td colspan="2" class="note">tree numbers:</td></tr><tr><td></td><td colspan="2">';
+    if (row.tree && row.tree.length) {
+      for (const t of row.tree)
+        h += '<button class="tn" onclick="tnum(\'' + esc(t) + '\')">' + esc(t) + '</button> ';
+    } else { h += '<span class="note">none loaded</span>'; }
+    h += '</td></tr>';
+  }
+  desc.innerHTML = h + '</table>' +
+    '<p class="note">Descriptor answer as-of MeSH release ' + esc(r.body.version) + '.</p>';
+}
+async function tnum(t) {
+  const el = document.getElementById('tree');
+  el.innerHTML = '<p class="note">Fetching subtree ' + esc(t) + 'â¦</p>';
+  const r = await api('/opac/tree/' + encodeURIComponent(t));
+  if (r.status !== 200) { showErr(el, r); return; }
+  let h = '<p class="note">root <code>' + esc(r.body.root) + '</code>, as-of MeSH ' +
+          esc(r.body.version) + ', ' + r.body.results.length + ' row(s) in this window' +
+          (r.body.results.length >= 100 ? ' (server window cap reached)' : '') + ':</p>';
+  h += '<table><tr><th>tree no</th><th>dui</th><th>term</th></tr>';
+  for (const row of r.body.results.slice(0, 20))
+    h += '<tr><td><code>' + esc(row.tree_no) + '</code></td><td><code>' +
+         esc(row.dui) + '</code></td><td>' + esc(row.term) + '</td></tr>';
+  el.innerHTML = h + '</table>' +
+    (r.body.results.length > 20 ? '<p class="note">â¦first 20 rows shown of ' +
+      r.body.results.length + ' in the window.</p>' : '');
+}
+async function facet() {
+  const dui = document.getElementById('dui').value.trim();
+  const el = document.getElementById('facet');
+  if (!dui) { el.innerHTML = '<p class="err">Enter a descriptor ID first.</p>'; return; }
+  el.innerHTML = '<p class="note">Fetching facetâ¦</p>';
+  const r = await api('/opac/facet/' + encodeURIComponent(dui));
+  if (r.status !== 200) { showErr(el, r); return; }
+  let h = '<p class="note">works carrying <code>' + esc(r.body.dui) + '</code> â ' +
+    'population: ' + esc(r.body.status_filter) + ', as-of MeSH ' + esc(r.body.version) +
+    ', ' + r.body.results.length + ' in this window' +
+    (r.body.results.length >= 100 ? ' (server window cap reached)' : '') + '.</p>';
+  h += '<table><tr><th>work</th><th>status</th></tr>';
+  for (const row of r.body.results.slice(0, 20))
+    h += '<tr><td><code>' + esc(row.work_id) + '</code></td><td>' +
+         esc(row.status) + '</td></tr>';
+  el.innerHTML = h + '</table>' +
+    (r.body.results.length > 20 ? '<p class="note">â¦first 20 rows shown of ' +
+      r.body.results.length + ' in the window.</p>' : '');
+}
+</script>
+</body>
+</html>
+DEMO_EOF
+    chmod 644 /var/www/ils-demo/index.html
     cat > /etc/systemd/system/caddy.service << 'UNIT_EOF'
 [Unit]
 Description=Caddy (ILS custom build, porkbun DNS-01)
@@ -217,6 +373,10 @@ profile caddy /usr/local/bin/caddy {
   /etc/ssl/** r,
   /var/lib/caddy/** rw,
   /var/log/caddy/** rw,
+  # demo page (Dec 14 2026): read-only static shell at the root path
+  # from /var/www/ils-demo; the unit's ProtectSystem=strict already
+  # forbids writes there, this scopes the reads under confinement.
+  /var/www/ils-demo/** r,
 
   # full network socket set: outbound TLS to api.porkbun.com + ACME,
   # inbound 80/443, and resolver UDP (Go stdlib resolver).
@@ -476,7 +636,22 @@ caddyfile_ok() {
     grep -q "dns porkbun" /etc/caddy/Caddyfile
     grep -q '@public path /opac/\*' /etc/caddy/Caddyfile
     grep -q "reverse_proxy http://" /etc/caddy/Caddyfile
+    grep -q 'handle / {' /etc/caddy/Caddyfile
+    grep -q 'root \* /var/www/ils-demo' /etc/caddy/Caddyfile
     grep -q 'respond "Not Found" 404' /etc/caddy/Caddyfile
+}
+demo_page_ok() {
+    test -s /var/www/ils-demo/index.html || return 1
+    grep -q "National Library of Medicine" /var/www/ils-demo/index.html || return 1
+    grep -q "may not reflect NLM" /var/www/ils-demo/index.html
+}
+demo_answers_ok() {
+    # local SNI probe at the edge: correct SNI + Host via --resolve to
+    # loopback; the demo must answer 200 while everything else still
+    # 404s (the edge fallback is checked by caddyfile_ok).
+    curl -sk -o /dev/null -w '%{http_code}' \
+        --resolve "$DDNS_HOST.$FIRST_DOMAIN:443:127.0.0.1" \
+        "https://$DDNS_HOST.$FIRST_DOMAIN/" 2>/dev/null | grep -q 200
 }
 caddy_validate_ok() {
     # as caddy, see pre-arm comment: root-run validate cannot DAC-override
@@ -659,6 +834,8 @@ do_ "caddy carries porkbun DNS module" caddy_module_ok
 do_ "caddy user exists" id -u caddy
 do_ "Caddyfile staged with all three names + porkbun DNS" caddyfile_ok
 do_ "caddy validate passes" caddy_validate_ok
+do_ "demo page staged with NLM acknowledgment + disclosure" demo_page_ok
+do_ "demo page answers 200 over TLS at the edge (local SNI probe)" demo_answers_ok
 do_ "caddy service enabled" systemctl is-enabled caddy
 do_ "caddy service active" systemctl is-active caddy
 do_ "port 80 listening" port_listening 80
