@@ -307,12 +307,13 @@ async function facet() {
     'population: ' + esc(r.body.status_filter) + ', as-of MeSH ' + esc(r.body.version) +
     ', ' + r.body.results.length + ' in this window' +
     (r.body.results.length >= 100 ? ' (server window cap reached)' : '') + '.</p>';
-  h += '<table><tr><th>work</th><th>first author</th><th>year</th><th>status</th></tr>';
+  h += '<table><tr><th>work</th><th>first author</th><th>year</th><th>status</th><th>title</th></tr>';
   for (const row of r.body.results.slice(0, 20))
     h += '<tr><td><code>' + esc(row.work_id) + '</code></td><td>' +
          esc(row.first_author || '') + '</td><td>' +
          esc(row.year || 'n/a') + '</td><td>' +
-         esc(row.status) + '</td></tr>';
+         esc(row.status) + '</td><td>' +
+         esc(row.title || '') + '</td></tr>';
   el.innerHTML = h + '</table>' +
     (r.body.results.length > 20 ? '<p class="note">&#8230;first 20 rows shown of ' +
       r.body.results.length + ' in the window.</p>' : '');
