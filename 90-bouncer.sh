@@ -214,7 +214,7 @@ CADDYFILE_EOF
 </head>
 <body>
 <h1>MeshGraph demo catalog</h1>
-<p class="sub">This is the pilot catalog for meshgraph, a biomedical citation system. meshgraph uses the U.S. National Library of Medicine's MeSH controlled vocabulary to relate PubMed citations, monographs, serials, and other data to each other. This is a static web page with a "live" search you can try. You can search MeSH descriptor; full text search of citations, including abstracts and notes, will be added later. Result sets are capped at 100 entries; attempts to exceed this cap are tracked and stopped.</p>
+<p class="sub">This is the pilot catalog for meshgraph, a biomedical citation system. meshgraph uses the U.S. National Library of Medicine's MeSH controlled vocabulary to relate PubMed citations, monographs, serials, and other data to each other. This is a static web page with a "live" search you can try. You can search by MeSH descriptor; full text search of citations, including abstracts and notes, will be added later. Result sets are capped at 100 entries; attempts to exceed this cap are tracked and stopped.</p>
 <div class="card">
  <h2>Look up a MeSH descriptor</h2>
  <p><input id="dui" value="D009157" spellcheck="false">
