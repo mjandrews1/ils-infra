@@ -1,23 +1,25 @@
 #!/usr/bin/env bash
-# Sender half of loghost-desktop.sh (decision Nov 29 2026): ships this
-# node's journal - and the ils guest's, when run on the container host -
-# to the desktop receiver over the tailnet. Native systemd machinery only
+# Sender half of loghost-storage.sh (re-pointed Dec 16 2026 in the
+# desktop->storage migration; ships this node's journal - and the ils
+# guest's, when run on the container host - to the STORAGE receiver over
+# the tailnet. Native systemd machinery only
 # (systemd-journal-upload), no extra daemons.
 #
 # Alerting stays LOCAL per-node; forwarding is for central forensics plus
-# the receiver-side freshness alert (loghost-desktop.sh stages it). The
+# the receiver-side freshness alert (loghost-storage.sh stages it). The
 # receiver's only job for THIS script's failures is to notice the silence.
 source "$(dirname "$0")/common.sh"; require_root
-# Host guard: desktop is the receiver, never a sender (it would ship to
+# Host guard: storage is the receiver, never a sender (it would ship to
 # itself; its journal is already local).
-[[ "$(hostname -s)" != "desktop" ]] || { log "logs-forward.sh: desktop is the receiver, not a sender; refusing"; exit 3; }
+[[ "$(hostname -s)" != "storage" ]] || { log "logs-forward.sh: storage is the receiver, not a sender; refusing"; exit 3; }
 ILS_CT="ils"
-# Desktop's tailnet IP (fleet fact, same address Tang binds). Literal IP,
+# Storage's tailnet IP (fleet fact; Tang's storage twin lands on this
+# same address at the Christmas window). Literal IP,
 # not MagicDNS: the ils guest has no MagicDNS resolver (found live Nov 29
 # 2026) and rides the host-NAT chain restic already proved, so ONE URL
 # works everywhere. journal-upload appends "/upload" to host:port URLs
 # itself (journal-upload.c), so the sender URL is bare host:port.
-DEST="http://100.107.30.13:19532"
+DEST="http://100.119.13.23:19532"
 CONF=/etc/systemd/journal-upload.conf
 # --- package: the same deb ships receiver + uploader ---
 [[ "$MODE" == "apply" ]] && apt-get install -y systemd-journal-remote
@@ -27,7 +29,7 @@ do_ "journal-upload package installed" dpkg -s systemd-journal-remote
 if [[ "$MODE" == "apply" ]] && ! file_contains "$CONF" "URL=$DEST"; then
     printf '%s\n' '[Upload]' "URL=$DEST" > "$CONF"
 fi
-do_ "upload config points at desktop" file_contains "$CONF" "URL=$DEST"
+do_ "upload config points at the storage loghost" file_contains "$CONF" "URL=$DEST"
 # --- resilience: when the receiver is unreachable longer than the
 # packaged NetworkTimeoutSec, journal-upload EXITS and the stock unit
 # has no Restart; a dead-but-configured sender is exactly the
@@ -55,7 +57,7 @@ if [[ "$(hostname -s)" == "container" ]]; then
         lxc exec "$ILS_CT" -- systemctl enable --now systemd-journal-upload.service
         lxc exec "$ILS_CT" -- systemctl restart systemd-journal-upload.service
     fi
-    do_ "guest upload config points at desktop" lxc exec "$ILS_CT" -- grep -q "URL=$DEST" "$CONF"
+    do_ "guest upload config points at the storage loghost" lxc exec "$ILS_CT" -- grep -q "URL=$DEST" "$CONF"
     do_ "guest journal-upload service active" lxc exec "$ILS_CT" -- systemctl is-active systemd-journal-upload.service
 fi
 finish

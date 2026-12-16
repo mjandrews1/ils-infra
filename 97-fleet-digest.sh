@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# 97-fleet-digest.sh - fleet-watch part 2a (Dec 11 2026 design): the
-# daily fleet digest on the desktop loghost. Companion to
+# 97-fleet-digest.sh - fleet-watch part 2a (Dec 11 2026 design; re-homed
+# Dec 16 2026 with the loghost): the daily fleet digest on the storage
+# loghost. Companion to
 # 96-fleetwatch.sh (the per-node collectors): 96 measures per-node into
 # Prometheus; this one writes the daily FORENSIC record from the
 # central journal - the Dec 9 security audit's own grep shapes,
@@ -34,7 +35,7 @@
 # line per digest file (state=absent lines carry no counters). Rollups
 #   rollup-<YYYY-MM>.txt carry ROLLUP host=<h> <key>=<n|absent> lines.
 source "$(dirname "$0")/common.sh"; require_root
-[[ "$(hostname -s)" == "desktop" ]] || { log "97-fleet-digest.sh is for desktop only (this host: $(hostname -s)); refusing"; exit 3; }
+[[ "$(hostname -s)" == "storage" ]] || { log "97-fleet-digest.sh is for the storage loghost only (this host: $(hostname -s)); refusing"; exit 3; }
 DIGEST_DIR=/var/log/ils-fleet
 EMITTER=/usr/local/sbin/ils-fleet-digest.sh
 CRON="0 5 * * * root $EMITTER >> /var/log/ils-fleet/digest-cron.log 2>&1"
@@ -45,10 +46,10 @@ if [[ "$MODE" == "apply" ]]; then
 #!/usr/bin/env bash
 # ils-fleet-digest.sh - daily fleet digest emitter (staged by
 # 97-fleet-digest.sh, run by /etc/cron.d/ils-fleet-digest at 05:00 UTC).
-# Runs on the desktop loghost ONLY: reads the central journal - the
+# Runs on the storage loghost ONLY: reads the central journal - the
 # remote per-peer journals (SplitMode=host; per-host separation is by
 # _HOSTNAME at query time, the loghost freshness emitter's proven
-# shape; the ils guest shares the container host's file) plus desktop's
+# shape; the ils guest shares the container host's file) plus storage's
 # own local journal - and writes one dated digest file per day under
 # /var/log/ils-fleet. On the first of the month, rolls the PREVIOUS
 # month's CENSUS lines into a rollup file and delivers it via the armed
@@ -118,10 +119,10 @@ host_section() {
 
 : > "$tmp"
 {
-    printf 'ILS fleet digest %s (window: 24h to %s; loghost: desktop)\n' "$d" "$now"
+    printf 'ILS fleet digest %s (window: 24h to %s; loghost: storage)\n' "$d" "$now"
     printf 'sources: %s (remote peers) + local journal; shapes: the Dec 9 audit (96-fleetwatch siblings)\n' "$REMOTE_DIR"
-    for h in container storage bouncer dailydriver ils; do host_section "$h" remote; done
-    host_section desktop local
+    for h in container bouncer dailydriver ils; do host_section "$h" remote; done
+    host_section storage local
     printf '\n=== end of digest ===\n'
 } >> "$tmp"
 mv "$tmp" "$out"
@@ -151,7 +152,7 @@ if [ "$dom" = "01" ]; then
                 }
             }
             END {
-                n = split("container storage bouncer dailydriver ils desktop", hosts, " ")
+                n = split("container storage bouncer dailydriver ils", hosts, " ")
                 m = split("sshd_failpw sshd_ext ufw_wan f2b_lines", keys, " ")
                 for (hi = 1; hi <= n; hi++)
                     for (ki = 1; ki <= m; ki++) {
