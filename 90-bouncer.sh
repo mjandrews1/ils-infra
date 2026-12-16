@@ -191,7 +191,7 @@ CADDYFILE_EOF
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ILS OPAC â MeshGraph demo</title>
+<title>ILS OPAC &mdash; MeshGraph demo</title>
 <style>
  body { font-family: system-ui, sans-serif; margin: 0 auto; max-width: 760px;
         padding: 1.5rem; color: #222; background: #fafaf7; line-height: 1.5; }
@@ -213,11 +213,11 @@ CADDYFILE_EOF
 </style>
 </head>
 <body>
-<h1>ILS OPAC â a MeshGraph demo</h1>
+<h1>ILS OPAC &mdash; a MeshGraph demo</h1>
 <p class="sub">Pilot serving tier of the meshgraph-ils library system.
 This page is a static shell; every answer below is fetched live from the
 same public OPAC API the page itself uses. There is no text search in
-this pilot â the corpus is served by identifier (the Phase 3 discovery
+this pilot &mdash; the corpus is served by identifier (the Phase 3 discovery
 layer adds full-text search). Server answers are window-capped.</p>
 <div class="card">
  <h2>Look up a MeSH descriptor</h2>
@@ -239,9 +239,9 @@ layer adds full-text search). Server answers are window-capped.</p>
  Data derived from U.S. National Library of Medicine products,
  including PubMed, MeSH, and NLM Catalog record data. NLM does not
  endorse this service. This copy is refreshed on a schedule and may not
- reflect NLM's current data â <a href="/opac/about">per-source details</a>.
+ reflect NLM's current data &mdash; <a href="/opac/about">per-source details</a>.
  <br>Pilot demo; the full discovery interface is Phase 3. API:
- <a href="/opac/about">/opac/about</a> Â·
+ <a href="/opac/about">/opac/about</a> &middot;
  <a href="/opac/mesh/D009157">/opac/mesh/D009157</a>
 </footer>
 <script>
@@ -253,7 +253,7 @@ async function api(path) {
   return { status: r.status, body };
 }
 function showErr(el, r) {
-  el.innerHTML = '<p class="err">HTTP ' + esc(r.status) + ' â ' +
+  el.innerHTML = '<p class="err">HTTP ' + esc(r.status) + ' &mdash; ' +
     esc(r.body && r.body.error ? r.body.error : 'no error body') + '</p>';
 }
 async function go() {
@@ -286,7 +286,7 @@ async function go() {
 }
 async function tnum(t) {
   const el = document.getElementById('tree');
-  el.innerHTML = '<p class="note">Fetching subtree ' + esc(t) + 'â¦</p>';
+  el.innerHTML = '<p class="note">Fetching subtree ' + esc(t) + '&#8230;</p>';
   const r = await api('/opac/tree/' + encodeURIComponent(t));
   if (r.status !== 200) { showErr(el, r); return; }
   let h = '<p class="note">root <code>' + esc(r.body.root) + '</code>, as-of MeSH ' +
@@ -297,17 +297,17 @@ async function tnum(t) {
     h += '<tr><td><code>' + esc(row.tree_no) + '</code></td><td><code>' +
          esc(row.dui) + '</code></td><td>' + esc(row.term) + '</td></tr>';
   el.innerHTML = h + '</table>' +
-    (r.body.results.length > 20 ? '<p class="note">â¦first 20 rows shown of ' +
+    (r.body.results.length > 20 ? '<p class="note">&#8230;first 20 rows shown of ' +
       r.body.results.length + ' in the window.</p>' : '');
 }
 async function facet() {
   const dui = document.getElementById('dui').value.trim();
   const el = document.getElementById('facet');
   if (!dui) { el.innerHTML = '<p class="err">Enter a descriptor ID first.</p>'; return; }
-  el.innerHTML = '<p class="note">Fetching facetâ¦</p>';
+  el.innerHTML = '<p class="note">Fetching facet&#8230;</p>';
   const r = await api('/opac/facet/' + encodeURIComponent(dui));
   if (r.status !== 200) { showErr(el, r); return; }
-  let h = '<p class="note">works carrying <code>' + esc(r.body.dui) + '</code> â ' +
+  let h = '<p class="note">works carrying <code>' + esc(r.body.dui) + '</code> &mdash; ' +
     'population: ' + esc(r.body.status_filter) + ', as-of MeSH ' + esc(r.body.version) +
     ', ' + r.body.results.length + ' in this window' +
     (r.body.results.length >= 100 ? ' (server window cap reached)' : '') + '.</p>';
@@ -316,7 +316,7 @@ async function facet() {
     h += '<tr><td><code>' + esc(row.work_id) + '</code></td><td>' +
          esc(row.status) + '</td></tr>';
   el.innerHTML = h + '</table>' +
-    (r.body.results.length > 20 ? '<p class="note">â¦first 20 rows shown of ' +
+    (r.body.results.length > 20 ? '<p class="note">&#8230;first 20 rows shown of ' +
       r.body.results.length + ' in the window.</p>' : '');
 }
 </script>
