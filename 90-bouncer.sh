@@ -842,14 +842,21 @@ tls_probe_ok() { # cert chain verifies against system CAs; --resolve avoids NAT 
     # the classes honestly: a real outage fails EVERY attempt and
     # still DRIFTs; a transient passes the second attempt and no
     # longer false-alarms on routine --check runs.
-    for attempt in 1 2; do
+    # AMENDED Dec 16 2026 (live fact, 21:49 apply): the flake can beat
+    # the one-retry policy - both attempts failed fast (right after the
+    # ufw rule re-assertion of the same apply) while BOTH legs were
+    # green in steady state one minute later (demo needle x2, staff
+    # boundary 404). Widened to three attempts, 2s apart: a real
+    # outage still fails every attempt; a transient cannot outlast 5+
+    # seconds of steady state.
+    for attempt in 1 2 3; do
         if curl -sS --max-time 15 --resolve "$DDNS_HOST.$d:443:127.0.0.1" "https://$DDNS_HOST.$d/" 2>/dev/null \
             | grep -q "MeshGraph demo" \
         && curl -sS --max-time 15 --resolve "$DDNS_HOST.$d:443:127.0.0.1" "https://$DDNS_HOST.$d/staff/space/citation/count" 2>/dev/null \
             | grep -q "Not Found"; then
             return 0
         fi
-        [ "$attempt" -eq 2 ] || sleep 1
+        [ "$attempt" -eq 3 ] || sleep 2
     done
     return 1
 }
