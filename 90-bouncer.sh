@@ -191,7 +191,7 @@ CADDYFILE_EOF
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ILS OPAC &mdash; MeshGraph demo</title>
+<title>MeshGraph demo catalog</title>
 <style>
  body { font-family: system-ui, sans-serif; margin: 0 auto; max-width: 760px;
         padding: 1.5rem; color: #222; background: #fafaf7; line-height: 1.5; }
@@ -213,12 +213,8 @@ CADDYFILE_EOF
 </style>
 </head>
 <body>
-<h1>ILS OPAC &mdash; a MeshGraph demo</h1>
-<p class="sub">Pilot serving tier of the meshgraph-ils library system.
-This page is a static shell; every answer below is fetched live from the
-same public OPAC API the page itself uses. There is no text search in
-this pilot &mdash; the corpus is served by identifier (the Phase 3 discovery
-layer adds full-text search). Server answers are window-capped.</p>
+<h1>MeshGraph demo catalog</h1>
+<p class="sub">This is the pilot catalog for meshgraph, a biomedical citation system. meshgraph uses the U.S. National Library of Medicine's MeSH controlled vocabulary to relate PubMed citations, monographs, serials, and other data to each other. This is a static web page with a "live" search you can try. You can search MeSH descriptor; full text search of citations, including abstracts and notes, will be added later. Result sets are capped at 100 entries; attempts to exceed this cap are tracked and stopped.</p>
 <div class="card">
  <h2>Look up a MeSH descriptor</h2>
  <p><input id="dui" value="D009157" spellcheck="false">
