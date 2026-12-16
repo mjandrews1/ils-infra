@@ -113,7 +113,7 @@ REMOTE_DIR="/var/log/journal/remote"
 TEXTFILE_DIR="/var/lib/prometheus-node-exporter/textfile"
 OUT="$TEXTFILE_DIR/ils_loghost.prom"
 STALE_MIN=60
-HOSTS="container storage bouncer dailydriver ils"
+HOSTS="container bouncer dailydriver ils"
 mkdir -p "$TEXTFILE_DIR"
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
