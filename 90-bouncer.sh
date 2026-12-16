@@ -214,7 +214,7 @@ CADDYFILE_EOF
 </head>
 <body>
 <h1>MeshGraph demo catalog</h1>
-<p class="sub">This is the pilot catalog for meshgraph, a biomedical citation system. meshgraph uses the U.S. National Library of Medicine's MeSH controlled vocabulary to relate PubMed citations, monographs, serials, and other data to each other. This is a static web page with a "live" search you can try. You can search by MeSH descriptor; full text search of citations, including abstracts and notes, will be added later. Result sets are capped at 100 entries; attempts to exceed this cap are tracked and stopped.</p>
+<p class="sub">This is the pilot catalog for meshgraph, a biomedical citation system. meshgraph uses the U.S. National Library of Medicine's MeSH controlled vocabulary to relate PubMed citations, monographs, serials, and other data to each other. This is a static web page with a "live" search you can try. You can search by MeSH descriptor; full text search of citations, including abstracts and notes, will be added later. Result sets show the 100 most recent records, newest first; attempts to exceed this cap are tracked and stopped.</p>
 <div class="card">
  <h2>Look up a MeSH descriptor</h2>
  <p><input id="dui" value="D009157" spellcheck="false">
@@ -307,9 +307,10 @@ async function facet() {
     'population: ' + esc(r.body.status_filter) + ', as-of MeSH ' + esc(r.body.version) +
     ', ' + r.body.results.length + ' in this window' +
     (r.body.results.length >= 100 ? ' (server window cap reached)' : '') + '.</p>';
-  h += '<table><tr><th>work</th><th>status</th></tr>';
+  h += '<table><tr><th>work</th><th>year</th><th>status</th></tr>';
   for (const row of r.body.results.slice(0, 20))
     h += '<tr><td><code>' + esc(row.work_id) + '</code></td><td>' +
+         esc(row.year || 'n/a') + '</td><td>' +
          esc(row.status) + '</td></tr>';
   el.innerHTML = h + '</table>' +
     (r.body.results.length > 20 ? '<p class="note">&#8230;first 20 rows shown of ' +
