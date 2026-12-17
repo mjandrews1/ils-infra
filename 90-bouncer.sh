@@ -306,7 +306,9 @@ async function facet() {
   let h = '<p class="note">works carrying <code>' + esc(r.body.dui) + '</code> &mdash; ' +
     'population: ' + esc(r.body.status_filter) + ', as-of MeSH ' + esc(r.body.version) +
     ', ' + r.body.results.length + ' in this window' +
-    (r.body.results.length >= 100 ? ' (server window cap reached)' : '') + '.</p>';
+    // facet window = 20 (Dec 17 2026 PI ruling: the wire window IS the
+    // display set - the server caps the facet at 20)
+    (r.body.results.length >= 20 ? ' (server window cap reached)' : '') + '.</p>';
   h += '<table><tr><th>year</th><th>first author</th><th>title</th></tr>';
   for (const row of r.body.results.slice(0, 20))
     h += '<tr><td>' + esc(row.year || 'n/a') + '</td><td>' +
