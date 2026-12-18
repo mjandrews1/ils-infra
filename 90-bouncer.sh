@@ -166,6 +166,13 @@ opac.flamingyak.com, opac.flamingyak.net, opac.flamingyak.org {
 		root * /var/www/ils-demo
 		file_server
 	}
+	# The Flaming Yak logo (Dec 18 2026): ONE additional static file
+	# served from the same AppArmor-scoped root as the demo page - the
+	# exact path only, no directory listing, no new surface.
+	handle /flamingyak.png {
+		root * /var/www/ils-demo
+		file_server
+	}
 	handle {
 		respond "Not Found" 404
 	}
@@ -213,7 +220,13 @@ CADDYFILE_EOF
 </style>
 </head>
 <body>
-<h1>MeshGraph demo catalog</h1>
+<div style="display:flex;align-items:center;gap:0.75rem;margin-bottom:1rem">
+ <img src="/flamingyak.png" alt="Flaming Yak Limited Company" style="height:52px">
+ <div>
+  <h1 style="margin:0">MeshGraph demo catalog</h1>
+  <p class="sub" style="margin-bottom:0">a Flaming Yak Limited Company project</p>
+ </div>
+</div>
 <p class="sub">This is the pilot catalog for meshgraph, a biomedical citation system. meshgraph uses the U.S. National Library of Medicine's MeSH controlled vocabulary to relate PubMed citations, monographs, serials, and other data to each other. This is a static web page with a "live" search you can try. You can search by MeSH descriptor; full text search of citations, including abstracts and notes, will be added later. Result sets are capped windows: the facet shows the 20 most recent works (Dec 2026 sizing); descriptor and tree lookups show the first 20 rows of their larger capped windows. Attempts to exceed a cap are tracked and stopped.</p>
 <div class="card">
  <h2>Look up a MeSH descriptor</h2>
@@ -233,13 +246,32 @@ CADDYFILE_EOF
  <div id="tree"><p class="note">Pick a descriptor first.</p></div>
 </div>
 <footer>
+ <p style="margin:0 0 0.5rem">&copy; 2026 Flaming Yak Limited Company.
+ The Flaming Yak logo &copy; Flaming Yak Limited Company; logo design:
+ Harun Sinanbasic (Scalebranding).</p>
+ <p style="margin:0 0 0.5rem"><b>Software</b>:
+ <a href="https://yottadb.com/">YottaDB</a> (YottaDB LLC; GNU AGPL v3,
+ a derivative of GT.M, &copy; Fidelity National Information Services)
+ &middot; <a href="https://www.tarantool.com/">Tarantool</a> (BSD-2-Clause)
+ &middot; <a href="https://www.python.org/">Python</a> (PSF License)
+ &middot; <a href="https://caddyserver.com/">Caddy</a> (Apache-2.0,
+ &copy; Matthew Holt and contributors)
+ &middot; TLS certificates by <a href="https://letsencrypt.org/">Let's Encrypt</a>.</p>
+ <p style="margin:0 0 0.5rem"><b>Data</b>:
  Data derived from U.S. National Library of Medicine products,
- including PubMed, MeSH, and NLM Catalog record data. NLM does not
+ including PubMed, MeSH, NLM Catalog, and ClinicalTrials.gov record
+ data (U.S. government works, public domain). NLM does not
  endorse this service. This copy is refreshed on a schedule and may not
  reflect NLM's current data &mdash; <a href="/opac/about">per-source details</a>.
- <br>Pilot demo; the full discovery interface is Phase 3. API:
+ Availability evidence from
+ <a href="https://www.crossref.org/">Crossref</a> and
+ <a href="https://unpaywall.org/">Unpaywall</a> (OurResearch);
+ monograph enrichment from
+ <a href="https://openlibrary.org/">Open Library</a> (Internet Archive,
+ data dedicated CC0).</p>
+ <p style="margin:0">Pilot demo; the full discovery interface is Phase 3. API:
  <a href="/opac/about">/opac/about</a> &middot;
- <a href="/opac/mesh/D009157">/opac/mesh/D009157</a>
+ <a href="/opac/mesh/D009157">/opac/mesh/D009157</a></p>
 </footer>
 <script>
 const esc = s => String(s).replace(/[&<>"']/g,
@@ -391,6 +423,15 @@ async function facet() {
 </html>
 DEMO_EOF
     chmod 644 /var/www/ils-demo/index.html
+    # The Flaming Yak logo: repo file www/flamingyak.png (committed by
+    # Mark from the purchased original; copyright transferred to him
+    # in full Oct 2 2026, worldwide, per the Scalebranding declaration).
+    # Fail loud when the repo lacks it - never a silently unbranded page.
+    if [ ! -f www/flamingyak.png ]; then
+        echo "90-bouncer: MISSING www/flamingyak.png (run from the repo root; commit the logo file first)" >&2
+        exit 1
+    fi
+    install -m 644 www/flamingyak.png /var/www/ils-demo/flamingyak.png
     cat > /etc/systemd/system/caddy.service << 'UNIT_EOF'
 [Unit]
 Description=Caddy (ILS custom build, porkbun DNS-01)
@@ -713,6 +754,7 @@ caddyfile_ok() {
     grep -q 'handle / {' /etc/caddy/Caddyfile
     grep -q 'root \* /var/www/ils-demo' /etc/caddy/Caddyfile
     grep -q 'respond "Not Found" 404' /etc/caddy/Caddyfile
+    grep -q 'handle /flamingyak.png' /etc/caddy/Caddyfile
 }
 demo_page_ok() {
     test -s /var/www/ils-demo/index.html || return 1
@@ -730,6 +772,16 @@ demo_answers_ok() {
     curl -sk -o /dev/null -w '%{http_code}' \
         --resolve "$DDNS_HOST.$FIRST_DOMAIN:443:127.0.0.1" \
         "https://$DDNS_HOST.$FIRST_DOMAIN/" 2>/dev/null | grep -q 200
+}
+logo_staged_ok() {
+    test -s /var/www/ils-demo/flamingyak.png
+}
+logo_answers_ok() {
+    # the logo is the one extra static file the edge serves besides
+    # the page and /opac/* - it must answer 200, everything else 404s.
+    curl -sk -o /dev/null -w '%{http_code}' \
+        --resolve "$DDNS_HOST.$FIRST_DOMAIN:443:127.0.0.1" \
+        "https://$DDNS_HOST.$FIRST_DOMAIN/flamingyak.png" 2>/dev/null | grep -q 200
 }
 caddy_validate_ok() {
     # as caddy, see pre-arm comment: root-run validate cannot DAC-override
@@ -945,6 +997,8 @@ do_ "Caddyfile staged with all three names + porkbun DNS" caddyfile_ok
 do_ "caddy validate passes" caddy_validate_ok
 do_ "demo page staged with NLM acknowledgment + disclosure" demo_page_ok
 do_ "demo page answers 200 over TLS at the edge (local SNI probe)" demo_answers_ok
+do_ "Flaming Yak logo staged" logo_staged_ok
+do_ "logo answers 200 over TLS at the edge" logo_answers_ok
 do_ "caddy service enabled" systemctl is-enabled caddy
 do_ "caddy service active" systemctl is-active caddy
 do_ "port 80 listening" port_listening 80
