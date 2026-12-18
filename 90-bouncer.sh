@@ -198,7 +198,7 @@ CADDYFILE_EOF
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MeshGraph demo catalog</title>
+<title>meshgraph demo catalog</title>
 <style>
  body { font-family: system-ui, sans-serif; margin: 0 auto; max-width: 760px;
         padding: 1.5rem; color: #222; background: #fafaf7; line-height: 1.5; }
@@ -223,7 +223,7 @@ CADDYFILE_EOF
 <div style="display:flex;align-items:center;gap:0.75rem;margin-bottom:1rem">
  <img src="/flamingyak.png" alt="Flaming Yak Limited Company" style="height:52px">
  <div>
-  <h1 style="margin:0">MeshGraph demo catalog</h1>
+  <h1 style="margin:0">meshgraph demo catalog</h1>
   <p class="sub" style="margin-bottom:0">a Flaming Yak Limited Company project</p>
  </div>
 </div>
