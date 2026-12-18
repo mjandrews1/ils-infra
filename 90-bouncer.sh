@@ -376,6 +376,10 @@ async function citation(wid) {
          '<div id="abs"></div>';
   h += '</div>';
   el.innerHTML = h;
+  // Deep links (Dec 19 2026): the viewed record becomes the URL, so the
+  // card is always copyable/shareable from the address bar.
+  try { history.replaceState(null, '', '?record=' +
+      encodeURIComponent(c.work_id)); } catch (e) {}
 }
 async function abstractFetch(wid) {
   const el = document.getElementById('abs');
@@ -413,13 +417,19 @@ async function facet() {
   // the detail card, not the browsing table (the column ruling).
   for (const row of r.body.results.slice(0, 20))
     h += '<tr><td>' + esc(row.year || 'n/a') + '</td><td>' +
-         esc(row.first_author || '') + '</td><td><a href="javascript:void(0)" onclick="citation(\'' +
+         esc(row.first_author || '') + '</td><td><a href="?record=' + encodeURIComponent(row.work_id) +
+         '" onclick="event.preventDefault();citation(\'' +
          esc(row.work_id) + '\')">' +
          esc(row.title || '') + '</a></td></tr>';
   el.innerHTML = h + '</table>' +
     (r.body.results.length > 20 ? '<p class="note">&#8230;first 20 rows shown of ' +
       r.body.results.length + ' in the window.</p>' : '');
 }
+
+// Deep links (Dec 19 2026, Mark's ruling): opening the page with a
+// record URL (?record=PMID_x) loads that citation card directly.
+const _sharedRecord = new URLSearchParams(location.search).get('record');
+if (_sharedRecord) citation(_sharedRecord);
 </script>
 </body>
 </html>
