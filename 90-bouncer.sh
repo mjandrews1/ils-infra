@@ -973,7 +973,7 @@ tls_probe_ok() { # cert chain verifies against system CAs; --resolve avoids NAT 
     # seconds of steady state.
     for attempt in 1 2 3; do
         if curl -sS --max-time 15 --resolve "$DDNS_HOST.$d:443:127.0.0.1" "https://$DDNS_HOST.$d/" 2>/dev/null \
-            | grep -q "MeshGraph demo" \
+            | grep -q "meshgraph demo" \
         && curl -sS --max-time 15 --resolve "$DDNS_HOST.$d:443:127.0.0.1" "https://$DDNS_HOST.$d/staff/space/citation/count" 2>/dev/null \
             | grep -q "Not Found"; then
             return 0
