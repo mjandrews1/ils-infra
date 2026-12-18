@@ -224,6 +224,7 @@ CADDYFILE_EOF
  <div id="desc"><p class="note">Nothing fetched yet.</p></div>
  <p><button onclick="facet()">Show works carrying this descriptor (facet)</button></p>
  <div id="facet"></div>
+ <div id="detail"></div>
 </div>
 <div class="card">
  <h2>Tree browse</h2>
@@ -296,6 +297,49 @@ async function tnum(t) {
     (r.body.results.length > 20 ? '<p class="note">&#8230;first 20 rows shown of ' +
       r.body.results.length + ' in the window.</p>' : '');
 }
+async function citation(wid) {
+  // Citation view Phase A+B (Dec 18 2026): the projected record with
+  // the full verbatim byline, the Tier 1 outbound links (built HERE
+  // from the record-carried doi/pmcid/work_id - never invented
+  // server-side), and the work's MeSH descriptors as chips back into
+  // the descriptor card. Absent = an empty answer, never an error.
+  const el = document.getElementById('detail');
+  el.innerHTML = '<p class="note">Fetching record <code>' + esc(wid) + '</code>&#8230;</p>';
+  const r = await api('/opac/citation/' + encodeURIComponent(wid));
+  if (r.status !== 200) { showErr(el, r); return; }
+  if (!r.body.results.length) {
+    el.innerHTML = '<p class="note">No record loaded for <code>' + esc(wid) +
+      '</code> (absent = an empty answer here, never an error).</p>';
+    return;
+  }
+  const c = r.body.results[0];
+  let h = '<div class="card"><h2>Citation record</h2>';
+  h += '<p><b>' + esc(c.title || '') + '</b></p>';
+  h += '<p>' + esc(c.byline || c.first_author || '') + '</p>';
+  h += '<p class="note">year: ' + esc(c.year || 'n/a') +
+    ' &middot; status: ' + esc(c.indexing_status || '') + '</p>';
+  h += '<p class="note">record id: <code>' + esc(c.work_id) + '</code>';
+  if (c.doi)
+    h += ' &middot; <a href="https://doi.org/' + encodeURIComponent(c.doi) + '">doi</a>';
+  if (c.pmcid)
+    h += ' &middot; <a href="https://www.ncbi.nlm.nih.gov/pmc/articles/' + encodeURIComponent(c.pmcid) + '/">PMC</a>';
+  if (c.work_id.indexOf('PMID_') === 0)
+    h += ' &middot; <a href="https://pubmed.ncbi.nlm.nih.gov/' + encodeURIComponent(c.work_id.slice(5)) + '/">PubMed</a>';
+  h += '</p>';
+  if (c.descriptors && c.descriptors.length) {
+    h += '<p>MeSH: ';
+    for (const d of c.descriptors)
+      h += '<button class="tn" onclick="duiLookup(\'' + esc(d.dui) + '\')">' +
+        esc(d.dui) + '</button> ';
+    h += '</p>';
+  }
+  h += '</div>';
+  el.innerHTML = h;
+}
+function duiLookup(dui) {
+  document.getElementById('dui').value = dui;
+  go();
+}
 async function facet() {
   const dui = document.getElementById('dui').value.trim();
   const el = document.getElementById('facet');
@@ -310,10 +354,14 @@ async function facet() {
     // display set - the server caps the facet at 20)
     (r.body.results.length >= 20 ? ' (server window cap reached)' : '') + '.</p>';
   h += '<table><tr><th>year</th><th>first author</th><th>title</th></tr>';
+  // Phase A (Dec 18 2026): the title is the click target for the
+  // citation record view; the machine identifier (work_id) stays in
+  // the detail card, not the browsing table (the column ruling).
   for (const row of r.body.results.slice(0, 20))
     h += '<tr><td>' + esc(row.year || 'n/a') + '</td><td>' +
-         esc(row.first_author || '') + '</td><td>' +
-         esc(row.title || '') + '</td></tr>';
+         esc(row.first_author || '') + '</td><td><a href="javascript:void(0)" onclick="citation(\'' +
+         esc(row.work_id) + '\')">' +
+         esc(row.title || '') + '</a></td></tr>';
   el.innerHTML = h + '</table>' +
     (r.body.results.length > 20 ? '<p class="note">&#8230;first 20 rows shown of ' +
       r.body.results.length + ' in the window.</p>' : '');
