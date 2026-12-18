@@ -256,7 +256,9 @@ CADDYFILE_EOF
  &middot; <a href="https://www.python.org/">Python</a> (PSF License)
  &middot; <a href="https://caddyserver.com/">Caddy</a> (Apache-2.0,
  &copy; Matthew Holt and contributors)
- &middot; TLS certificates by <a href="https://letsencrypt.org/">Let's Encrypt</a>.</p>
+ &middot; TLS certificates by <a href="https://letsencrypt.org/">Let's Encrypt</a>.
+ Development of this service was AI-assisted:
+ <a href="https://mistral.ai/">Mistral AI</a> (Vibe).</p>
  <p style="margin:0 0 0.5rem"><b>Data</b>:
  Data derived from U.S. National Library of Medicine products,
  including PubMed, MeSH, NLM Catalog, and ClinicalTrials.gov record
