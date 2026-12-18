@@ -333,8 +333,28 @@ async function citation(wid) {
         esc(d.dui) + '</button> ';
     h += '</p>';
   }
+  // Tier 3 (Dec 18 2026, the abstracts slice): the record carries
+  // abs_ptr (the pointer = the work id) exactly when an abstract is
+  // stored; the fetch is ON DEMAND (lazy - the facet never grows),
+  // rendered verbatim, escaped.
+  if (c.abs_ptr)
+    h += '<p><button class="tn" onclick="abstractFetch(\'' + esc(c.work_id) + '\')">abstract</button></p>' +
+         '<div id="abs"></div>';
   h += '</div>';
   el.innerHTML = h;
+}
+async function abstractFetch(wid) {
+  const el = document.getElementById('abs');
+  el.innerHTML = '<p class="note">Fetching abstract&#8230;</p>';
+  const r = await api('/opac/abstract/' + encodeURIComponent(wid));
+  if (r.status !== 200) {
+    el.innerHTML = '<p class="err">HTTP ' + esc(r.status) +
+      ' &mdash; abstracts are temporarily unavailable.</p>';
+    return;
+  }
+  const t = r.body.abstract || '';
+  el.innerHTML = t ? '<p style="white-space:pre-wrap">' + esc(t) + '</p>'
+                   : '<p class="note">No abstract stored (an empty answer, never an error).</p>';
 }
 function duiLookup(dui) {
   document.getElementById('dui').value = dui;
