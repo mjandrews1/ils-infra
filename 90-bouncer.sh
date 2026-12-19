@@ -367,6 +367,29 @@ async function citation(wid) {
         esc(d.dui) + '</button> ';
     h += '</p>';
   }
+  // Outbound citations (Dec 19 2026, the citation-layer slice): the
+  // API now carries the work's in-subset cited works (title, year,
+  // first_author, enriched server-side; citations_total is the true
+  // count, the rendered list is window-bounded for wide bibliographies).
+  // Each row links to that work's OWN record card (the recursive
+  // browse); a titleless cited work renders its record id, honest,
+  // never invented.
+  if (c.citations && c.citations.length) {
+    h += '<p class="note">cites ' + esc('' + c.citations_total) +
+      ' record' + (c.citations_total === 1 ? '' : 's') +
+      ' in this corpus:</p>';
+    h += '<ul>';
+    for (const ct of c.citations)
+      h += '<li><a href="#" onclick="event.preventDefault();citation(\'' +
+        esc(ct.work_id) + '\')">' + esc(ct.title || ct.work_id) + '</a>' +
+        (ct.year ? ' (' + esc(ct.year) + ')' : '') +
+        (ct.first_author ? ' &middot; ' + esc(ct.first_author) : '') +
+        '</li>';
+    h += '</ul>';
+    if (c.citations_total > c.citations.length)
+      h += '<p class="note">+ ' + (c.citations_total - c.citations.length) +
+        ' more not shown (wide bibliography).</p>';
+  }
   // Tier 3 (Dec 18 2026, the abstracts slice): the record carries
   // abs_ptr (the pointer = the work id) exactly when an abstract is
   // stored; the fetch is ON DEMAND (lazy - the facet never grows),
