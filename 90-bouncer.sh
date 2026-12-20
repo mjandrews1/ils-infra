@@ -1090,6 +1090,16 @@ do_ "DDNS updater present + executable" test -x /usr/local/sbin/ils-ddns.sh
 do_ "cron daemon active" systemctl is-active cron
 do_ "DDNS cron present (*/5, log redirect)" grep -qF "$DDNS_CRON" /etc/cron.d/ils-ddns
 do_ "ddns log fresh (cron alive)" ddns_fresh_ok
+# ufw flush transient (live Dec 16 + Dec 20 2026, measured not
+# assumed): the arming block's `ufw --force enable` flushes and
+# rebuilds the ruleset even on an idempotent re-apply, and the
+# checks' loopback handshake burst can land inside the reload
+# tail - the .org probe failed 10 s past a green apply; all three
+# names green in steady state, the .org handshake perfect (real
+# LE cert, TLSv1.3, OpenSSL-verified). NOT another retry widening
+# (the 3x2s policy was already beaten live): the settle instead,
+# apply mode only - --check runs are already steady state.
+if [[ "$MODE" == "apply" ]]; then sleep 10; fi
 for d in $DOMAINS; do
     do_ "$DDNS_HOST.$d TLS termination probe (real cert, local resolve)" tls_probe_ok "$d"
 done
