@@ -390,6 +390,27 @@ async function citation(wid) {
       h += '<p class="note">+ ' + (c.citations_total - c.citations.length) +
         ' more not shown (wide bibliography).</p>';
   }
+  // Cited-by (Dec 20 2026, the inbound leg's rendering): the API now
+  // carries the works that cite this one (the dst_src reverse walk,
+  // cited_by_total the true count, the same window bound). The same
+  // recursive row idiom as the outbound block; an empty answer
+  // renders nothing - the corpus-internal graph, not a metric.
+  if (c.cited_by && c.cited_by.length) {
+    h += '<p class="note">cited by ' + esc('' + c.cited_by_total) +
+      ' record' + (c.cited_by_total === 1 ? '' : 's') +
+      ' in this corpus:</p>';
+    h += '<ul>';
+    for (const cb of c.cited_by)
+      h += '<li><a href="#" onclick="event.preventDefault();citation(\'' +
+        esc(cb.work_id) + '\')">' + esc(cb.title || cb.work_id) + '</a>' +
+        (cb.year ? ' (' + esc(cb.year) + ')' : '') +
+        (cb.first_author ? ' &middot; ' + esc(cb.first_author) : '') +
+        '</li>';
+    h += '</ul>';
+    if (c.cited_by_total > c.cited_by.length)
+      h += '<p class="note">+ ' + (c.cited_by_total - c.cited_by.length) +
+        ' more not shown (wide bibliography).</p>';
+  }
   // Tier 3 (Dec 18 2026, the abstracts slice): the record carries
   // abs_ptr (the pointer = the work id) exactly when an abstract is
   // stored; the fetch is ON DEMAND (lazy - the facet never grows),
