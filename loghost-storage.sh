@@ -142,4 +142,5 @@ if [[ "$MODE" == "apply" ]]; then
     chmod 644 /etc/cron.d/ils-loghost-freshness
 fi
 do_ "freshness cron present" grep -q "ils-loghost-freshness" /etc/cron.d/ils-loghost-freshness
+do_ "cron daemon active (same class as the Dec 17-19 digest gap)" systemctl is-active cron
 finish

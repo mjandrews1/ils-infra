@@ -169,7 +169,7 @@ if [ "$dom" = "01" ]; then
         summary="rollup-$pm (full file: $roll): $(grep "^ROLLUP " "$roll" | tr '\n' ';' | cut -c1-300)"
         ends="$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%S.000Z)"
         if curl -fs -XPOST "http://$TIP:9093/api/v2/alerts" -H 'Content-Type: application/json' \
-            -d "[{\"labels\":{\"alertname\":\"FleetDigestMonthly\",\"severity\":\"warning\",\"instance\":\"desktop\"},\"annotations\":{\"summary\":\"$summary\"},\"endsAt\":\"$ends\"}]" 2>/dev/null; then
+            -d "[{\"labels\":{\"alertname\":\"FleetDigestMonthly\",\"severity\":\"warning\",\"instance\":\"storage\"},\"annotations\":{\"summary\":\"$summary\"},\"endsAt\":\"$ends\"}]" 2>/dev/null; then
             printf 'rollup delivered via armed alertmanager channel (FleetDigestMonthly; email expected at the destination)\n'
         else
             printf 'NOTE: rollup delivery failed (alertmanager API unreachable); rollup stays filed at %s\n' "$roll"
@@ -185,6 +185,16 @@ DIGEST_EOF
     chmod 755 "$EMITTER"
     printf '%s\n' "$CRON" > /etc/cron.d/ils-fleet-digest
     chmod 644 /etc/cron.d/ils-fleet-digest
+    # --- systemd supervision for the cron daemon (found live Dec 17-19
+    # 2026: cron.service ships WITHOUT Restart=, so a crashed daemon
+    # stays dead SILENTLY - the digests went missing for 3 days and the
+    # fix was a manual service restart. The drop-in gives cron the same
+    # supervision a systemd timer gets for free; Restart=on-failure
+    # never loops a deliberately stopped service) ---
+    mkdir -p /etc/systemd/system/cron.service.d
+    printf '%s\n' '[Service]' 'Restart=on-failure' 'RestartSec=10' \
+        > /etc/systemd/system/cron.service.d/00-ils-restart.conf
+    systemctl daemon-reload
     # Immediate evidence (the 60-backup pattern): the REAL digest runs
     # NOW instead of waiting for the 05:00 cron, so the first file
     # lands and a broken emitter aborts the apply loudly.
@@ -192,6 +202,9 @@ DIGEST_EOF
 fi
 do_ "digest emitter staged" test -x "$EMITTER"
 do_ "digest cron present (daily 05:00 UTC)" grep -qF "$CRON" /etc/cron.d/ils-fleet-digest
+do_ "cron daemon active (the Dec 17-19 silent-death class)" systemctl is-active cron
+do_ "cron restart drop-in staged (systemd supervision)" \
+    grep -q "Restart=on-failure" /etc/systemd/system/cron.service.d/00-ils-restart.conf
 do_ "digest directory present, mode 700" bash -c 'test -d "$0" && [ "$(stat -c %a "$0")" = 700 ]' "$DIGEST_DIR"
 do_ "a digest file exists (today or yesterday)" bash -c 'test -s "$0/digest-$(date -u +%F).txt" || test -s "$0/digest-$(date -u -d yesterday +%F).txt"' "$DIGEST_DIR"
 do_ "the newest digest carries CENSUS lines" bash -c 'f="$0/digest-$(date -u +%F).txt"; [ -s "$f" ] || f="$0/digest-$(date -u -d yesterday +%F).txt"; grep -q "^CENSUS " "$f"' "$DIGEST_DIR"
