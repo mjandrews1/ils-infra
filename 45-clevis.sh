@@ -23,5 +23,45 @@ else
     # before any reboot, not after. Never print the recovered passphrase.
     do_ "tang round-trip reachable" bash -c 's=$(clevis luks list -d "$0" | head -1 | cut -d: -f1); [ -n "$s" ] && clevis luks pass -d "$0" -s "$s" >/dev/null 2>&1' "$LUKS_DEV"
     do_ "crypttab uses clevis (no plaintext keyfile)" grep -q "none" /etc/crypttab
+    # --- BOOT-UNLOCK WAIT FIX (found live Dec 22 2026, the first host
+    # reboot since provisioning: the askpass fired 2m45s into boot,
+    # retried BOTH bound Tangs ~2/s for ~15s, and gave up BEFORE the
+    # tailnet finished connecting - the console passphrase stayed the
+    # fallback by design, but the auto-unlock must WAIT for the tailnet,
+    # not race it. THE HELPER derives the bound Tang URLs LIVE from
+    # `clevis luks list` at each boot (a rebinding needs no re-apply);
+    # the drop-in runs it as ExecStartPre on the askpass service. It
+    # NEVER fails - exit 0 on timeout = today's behavior exactly (the
+    # console prompt stays intact; a failed ExecStartPre would ABORT
+    # the askpass entirely, worse than waiting). It releases the moment
+    # EITHER bound Tang answers /adv: both are tailnet-bound, so one
+    # answering proves the tailnet path is up. Max wait 10 minutes.)
+    if [[ "$MODE" == "apply" ]]; then
+        cat > /usr/local/sbin/ils-tang-wait.sh << 'TANGWAIT_EOF'
+#!/usr/bin/env bash
+# Wait until at least one bound Tang answers (staged by 45-clevis.sh).
+# $1 = the LUKS container device (baked at apply time). Up to 10
+# minutes, 2s between tries, exit 0 ALWAYS.
+set -u
+urls=$(clevis luks list -d "$1" 2>/dev/null | grep -o 'http://[^"]*' | sort -u) || true
+[ -n "$urls" ] || exit 0
+for i in $(seq 1 300); do
+    for u in $urls; do
+        curl -fs --max-time 2 "$u/adv" >/dev/null 2>&1 && exit 0
+    done
+    sleep 2
+done
+exit 0
+TANGWAIT_EOF
+        chmod 755 /usr/local/sbin/ils-tang-wait.sh
+        mkdir -p /etc/systemd/system/clevis-luks-askpass.service.d
+        printf '%s\n' '[Unit]' 'After=tailscaled.service' '' '[Service]' \
+            "ExecStartPre=/usr/local/sbin/ils-tang-wait.sh $LUKS_DEV" \
+            > /etc/systemd/system/clevis-luks-askpass.service.d/50-ils-tailnet-wait.conf
+        systemctl daemon-reload
+    fi
+    do_ "tang-wait helper staged, executable" test -x /usr/local/sbin/ils-tang-wait.sh
+    do_ "askpass tailnet-wait drop-in staged (After=tailscaled + ExecStartPre wait)" \
+        file_contains /etc/systemd/system/clevis-luks-askpass.service.d/50-ils-tailnet-wait.conf "ExecStartPre=/usr/local/sbin/ils-tang-wait.sh"
 fi
 finish
