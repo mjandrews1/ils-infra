@@ -53,13 +53,23 @@ do_ "receiver conf drop-in (SplitMode=host, MaxUse=4G)" file_contains "$CONF_D/6
 # addresses, not interfaces; same drop-in shape as tangd, step 4; the
 # bare ListenStream= reset clears the packaged bind-all entries) ---
 S=/etc/systemd/system/systemd-journal-remote.socket.d
-if [[ "$MODE" == "apply" ]] && ! file_contains "$S/ils-tailnet.conf" "ListenStream=${TIP}:${PORT}"; then
+# FreeBind=true (found live Dec 21 22:02:45 UTC, storage's own reboot:
+# the socket tried to bind 100.119.13.23:19532 BEFORE tailscale0 had
+# the address, failed "Input/output error", and stayed DEAD 24h while
+# every sender RST'd - the same boot-race family as the clevis askpass
+# gap. IP_FREEBIND lets the socket bind to an address that is not
+# local YET; the listener goes live whenever tailscale0 gets the IP.
+# No moving parts, and the belt-and-suspenders posture (bind to the
+# tailnet address AND the ufw interface-scoped rule) stays intact.)
+if [[ "$MODE" == "apply" ]] && ! file_contains "$S/ils-tailnet.conf" "FreeBind=true"; then
     mkdir -p "$S"
-    printf '%s\n' '[Socket]' 'ListenStream=' "ListenStream=${TIP}:${PORT}" > "$S/ils-tailnet.conf"
+    printf '%s\n' '[Socket]' 'ListenStream=' "ListenStream=${TIP}:${PORT}" 'FreeBind=true' > "$S/ils-tailnet.conf"
     systemctl daemon-reload
 fi
 do_ "socket bound to tailnet address" \
     bash -c 'grep -q "ListenStream=$0" /etc/systemd/system/systemd-journal-remote.socket.d/ils-tailnet.conf' "${TIP}:${PORT}"
+do_ "socket FreeBind (boot-race-proof bind, the Dec 21 22:02:45 lesson)" \
+    file_contains "$S/ils-tailnet.conf" "FreeBind=true"
 # --- plain HTTP (tailnet trust model): the packaged service speaks HTTPS
 # by default; the tailnet-only URL scheme decides the wire format. One
 # ListenStream = one socket fd (SD_LISTEN_FDS_START=3), so ExecStart
