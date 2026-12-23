@@ -35,12 +35,17 @@ else
     # console prompt stays intact; a failed ExecStartPre would ABORT
     # the askpass entirely, worse than waiting). It releases the moment
     # EITHER bound Tang answers /adv: both are tailnet-bound, so one
-    # answering proves the tailnet path is up. Max wait 30 MINUTES -
-    # reboot #2 measured the tailnet arriving ~9 min into container's
-    # slow LXD-snap-chain boot, so the original 10 was one slow boot
-    # from a silent timeout; the console prompt is up the whole time
-    # and a human can always type, so the long window is free
-    # insurance. The After=tailscaled edge from the first version is
+    # answering proves the tailnet path is up. Max wait 12 HOURS -
+    # reboot #3's decisive read: the tailnet cannot rise until the
+    # LXD snap ns mounts finish (basic.target <- local-fs <- the
+    # mounts), and THOSE took 90 MINUTES that boot; the prompt stands
+    # the whole time and a human can always type, so the long window
+    # is free insurance. TimeoutStartSec=0 in the drop-in is the
+    # OTHER half of the same lesson: systemd's default 90s start
+    # timeout KILLED the ExecStartPre at 23:37:39 in reboot #3 -
+    # "start-pre operation timed out... Failed with result 'timeout'"
+    # - so without it no window length matters. The After=tailscaled
+    # edge from the first version is
     # GONE - reboot #2 showed the askpass start time is governed by the
     # stock network-online ordering anyway, and an edge onto tailscaled
     # only adds a hang risk (tailscaled stuck activating = askpass
@@ -49,12 +54,17 @@ else
         cat > /usr/local/sbin/ils-tang-wait.sh << 'TANGWAIT_EOF'
 #!/usr/bin/env bash
 # Wait until at least one bound Tang answers (staged by 45-clevis.sh).
-# $1 = the LUKS container device (baked at apply time). Up to 30
-# minutes, 2s between tries, exit 0 ALWAYS.
+# $1 = the LUKS container device (baked at apply time). Up to 12 HOURS
+# (reboot #3: the tailnet cannot rise until basic.target <- local-fs <-
+# the LXD snap ns mounts, which took 90 MINUTES that boot - a 30-min
+# window would have expired at 00:06 while the prompt stood until
+# 01:06; the console prompt is up the whole time and a human can
+# always type, so a long window is free insurance). 2s between tries,
+# exit 0 ALWAYS.
 set -u
 urls=$(clevis luks list -d "$1" 2>/dev/null | grep -o 'http://[^"]*' | sort -u) || true
 [ -n "$urls" ] || exit 0
-for i in $(seq 1 900); do
+for i in $(seq 1 21600); do
     for u in $urls; do
         curl -fs --max-time 2 "$u/adv" >/dev/null 2>&1 && exit 0
     done
@@ -66,11 +76,13 @@ TANGWAIT_EOF
         mkdir -p /etc/systemd/system/clevis-luks-askpass.service.d
         printf '%s\n' '[Service]' \
             "ExecStartPre=/usr/local/sbin/ils-tang-wait.sh $LUKS_DEV" \
+            'TimeoutStartSec=0' \
             > /etc/systemd/system/clevis-luks-askpass.service.d/50-ils-tailnet-wait.conf
         systemctl daemon-reload
     fi
     do_ "tang-wait helper staged, executable" test -x /usr/local/sbin/ils-tang-wait.sh
-    do_ "askpass tailnet-wait drop-in staged (ExecStartPre tang wait, 30-min window)" \
-        file_contains /etc/systemd/system/clevis-luks-askpass.service.d/50-ils-tailnet-wait.conf "ExecStartPre=/usr/local/sbin/ils-tang-wait.sh"
+    do_ "askpass drop-in staged (tang wait + TimeoutStartSec=0 - the 90s kill found live in reboot #3)" \
+        bash -c 'grep -qF "ExecStartPre=/usr/local/sbin/ils-tang-wait.sh" "$1" && grep -qF "TimeoutStartSec=0" "$1"' x \
+            /etc/systemd/system/clevis-luks-askpass.service.d/50-ils-tailnet-wait.conf
 fi
 finish
