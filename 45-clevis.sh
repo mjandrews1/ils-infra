@@ -56,6 +56,33 @@ else
         bash -c 'grep -sE "^[^#].*[[:space:]]/var/lib/ils/ydb[[:space:]]" /etc/fstab | grep -qw noauto'
     do_ "ydb mount pulled by multi-user (the network no longer waits on the prompt)" \
         bash -c 'grep -sE "^[^#].*[[:space:]]/var/lib/ils/ydb[[:space:]]" /etc/fstab | grep -qs "x-systemd.wanted-by=multi-user.target"'
+    # --- THE THIRD CUT (reboot #5's chain, Dec 23): the fstab noauto
+    # removed the mount's gate on local-fs, but stock systemd still
+    # orders SYSINIT.TARGET after CRYPTSETUP.TARGET, and cryptsetup.target
+    # waits for the prompt: the boot still hung on the passphrase via
+    # the second edge (tailscaled started one second AFTER Mark's
+    # unlock; the helper's curl only ever succeeded post-hoc).
+    # crypttab noauto removes the LAST edge: the cryptsetup unit stops
+    # being a boot event entirely - it is pulled only by the ydb mount
+    # (multi-user time), by which point the tailnet has been up for a
+    # minute, so the askpass answers the prompt the moment it appears.
+    # Failure posture completes: a genuine Tang outage leaves the host
+    # fully up (ssh, journal-upload, digest alive) - only the volume waits.
+    CRYPTTAB=/etc/crypttab
+    MAPPER="${YDB_DEV##*/}"
+    if [[ "$MODE" == "apply" ]] && \
+       grep -qsE "^[[:space:]]*${MAPPER}[[:space:]]" "$CRYPTTAB" && \
+       ! grep -sE "^[[:space:]]*${MAPPER}[[:space:]][^#]*noauto" "$CRYPTTAB" >/dev/null; then
+        awk -v m="$MAPPER" '
+            $1 == m && $4 !~ /(^|,)noauto(,|$)/ {
+                $4 = ($4 == "" ? "noauto" : "noauto," $4)
+                print; next
+            }
+            { print }
+        ' "$CRYPTTAB" > "$CRYPTTAB.new" && mv "$CRYPTTAB.new" "$CRYPTTAB"
+    fi
+    do_ "crypttab noauto (the third cut: the prompt stops gating sysinit.target)" \
+        grep -qE "^[[:space:]]*${MAPPER}[[:space:]][^#]*noauto" "$CRYPTTAB"
     # --- BOOT-UNLOCK WAIT FIX (found live Dec 22 2026, the first host
     # reboot since provisioning: the askpass fired 2m45s into boot,
     # retried BOTH bound Tangs ~2/s for ~15s, and gave up BEFORE the
