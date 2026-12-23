@@ -83,6 +83,42 @@ else
     fi
     do_ "crypttab noauto (the third cut: the prompt stops gating sysinit.target)" \
         grep -qE "^[[:space:]]*${MAPPER}[[:space:]][^#]*noauto" "$CRYPTTAB"
+    # --- THE FOURTH CUT (reboot #6's chain, Dec 23): the prompt kept
+    # gating the tailnet through sysinit <- cryptsetup.target even
+    # with crypttab noauto (the unit started at 1.4s regardless), and
+    # the prompt itself starts at ~1.4s - the "2:45 prompt" of every
+    # journal read was the pre-NTP clock lag (~2:44), the same phantom
+    # as the "mounts finish before the unlock". STOP CHASING EDGES:
+    # make tailscaled independent of the boot transaction entirely -
+    # DefaultDependencies=no (no implicit After=basic.target), pulled
+    # by a sysinit.target.wants symlink (starts at ~1-2s),
+    # Restart=on-failure to ride out a missing /dev/net/tun in the
+    # first seconds (never order on the tun DEVICE unit - a missing
+    # device dependency is exactly the bug class this saga is about).
+    # The tailnet then rises at ~10-20s (LAN DHCP pace), the askpass
+    # (never gated) answers the prompt at ~25-30s, and the unlock
+    # completes while the rest of the boot is still deciding what to
+    # be. The three earlier cuts stay - each removed a real gate;
+    # this one makes the question moot.
+    if [[ "$MODE" == "apply" ]]; then
+        mkdir -p /etc/systemd/system/tailscaled.service.d
+        printf '%s\n' '[Unit]' \
+            'DefaultDependencies=no' \
+            'After=systemd-journald.socket systemd-udevd-control.socket' \
+            '[Service]' \
+            'Restart=on-failure' \
+            'RestartSec=2' \
+            > /etc/systemd/system/tailscaled.service.d/50-ils-early-tailnet.conf
+        mkdir -p /etc/systemd/system/sysinit.target.wants
+        ln -sfn /usr/lib/systemd/system/tailscaled.service \
+            /etc/systemd/system/sysinit.target.wants/tailscaled.service
+        systemctl daemon-reload
+    fi
+    do_ "tailscaled early-boot drop-in (DefaultDependencies=no + Restart=on-failure)" \
+        bash -c 'grep -qF "DefaultDependencies=no" "$1" && grep -qF "Restart=on-failure" "$1"' x \
+            /etc/systemd/system/tailscaled.service.d/50-ils-early-tailnet.conf
+    do_ "tailscaled pulled by sysinit.target (the tailnet independent of the boot transaction)" \
+        test -L /etc/systemd/system/sysinit.target.wants/tailscaled.service
     # --- BOOT-UNLOCK WAIT FIX (found live Dec 22 2026, the first host
     # reboot since provisioning: the askpass fired 2m45s into boot,
     # retried BOTH bound Tangs ~2/s for ~15s, and gave up BEFORE the
