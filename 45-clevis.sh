@@ -23,6 +23,39 @@ else
     # before any reboot, not after. Never print the recovered passphrase.
     do_ "tang round-trip reachable" bash -c 's=$(clevis luks list -d "$0" | head -1 | cut -d: -f1); [ -n "$s" ] && clevis luks pass -d "$0" -s "$s" >/dev/null 2>&1' "$LUKS_DEV"
     do_ "crypttab uses clevis (no plaintext keyfile)" grep -q "none" /etc/crypttab
+    # --- THE DEADLOCK BREAK (found Dec 23 2026, four boots of
+    # evidence): stock ordering puts var-lib-ils-ydb.mount in
+    # local-fs.target, and local-fs gates sysinit/basic -> networkd ->
+    # tailscaled -> THE TAILNET, while the askpass needs the tailnet
+    # to answer the very prompt that gates the mount: a perfect
+    # deadlock - the 12h helper (reboot #4) ran into a network that
+    # structurally could not exist while the prompt stood, and every
+    # boot Dec 22-23 unlocked only by human fingers. noauto removes
+    # the mount from local-fs (the network rises at ~1-2 min
+    # INDEPENDENT of the prompt); x-systemd.wanted-by=multi-user.target
+    # keeps the mount pulled at boot, still ordered after cryptsetup
+    # by the fstab generator, so the now-working clevis unlock
+    # completes before multi-user/guest/LXD need the path. FAILURE
+    # MODE UPGRADE: if clevis ever genuinely fails, the HOST stays
+    # reachable (ssh, journal-upload, the digest all work) - the
+    # failure becomes observable instead of a dark console.
+    FSTAB=/etc/fstab
+    if [[ "$MODE" == "apply" ]] && \
+       grep -qsE "^[^#].*[[:space:]]/var/lib/ils/ydb[[:space:]]" "$FSTAB" && \
+       ! grep -sE "^[^#].*[[:space:]]/var/lib/ils/ydb[[:space:]]" "$FSTAB" | grep -qw noauto; then
+        awk -v m="/var/lib/ils/ydb" '
+            $0 ~ /^[[:space:]]*#/ { print; next }
+            $2 == m && $4 !~ /(^|,)noauto(,|$)/ {
+                $4 = "noauto,x-systemd.wanted-by=multi-user.target," $4
+                print; next
+            }
+            { print }
+        ' "$FSTAB" > "$FSTAB.new" && mv "$FSTAB.new" "$FSTAB"
+    fi
+    do_ "ydb mount noauto (the deadlock break: local-fs completes with the volume locked)" \
+        bash -c 'grep -sE "^[^#].*[[:space:]]/var/lib/ils/ydb[[:space:]]" /etc/fstab | grep -qw noauto'
+    do_ "ydb mount pulled by multi-user (the network no longer waits on the prompt)" \
+        bash -c 'grep -sE "^[^#].*[[:space:]]/var/lib/ils/ydb[[:space:]]" /etc/fstab | grep -qs "x-systemd.wanted-by=multi-user.target"'
     # --- BOOT-UNLOCK WAIT FIX (found live Dec 22 2026, the first host
     # reboot since provisioning: the askpass fired 2m45s into boot,
     # retried BOTH bound Tangs ~2/s for ~15s, and gave up BEFORE the
