@@ -29,6 +29,24 @@ TIP="$(tailscale ip -4)"                  # bind pattern proven on tangd.socket 
 # --- receiver package (same deb ships the uploader on senders) ---
 [[ "$MODE" == "apply" ]] && apt-get install -y systemd-journal-remote
 do_ "journal-remote package installed" dpkg -s systemd-journal-remote
+# --- sender-role retirement (found live Dec 23 2026, the desktop
+# retirement): storage was a SENDER in the desktop-loghost era, and the
+# Dec 16 migration moved the receiver here but never removed storage's
+# own fossil uploader - /etc/systemd/journal-upload.conf still pointed
+# at desktop:19532 and the uploader fail-looped (136s connect timeouts,
+# Restart drop-in cycling it) from the moment desktop went cold at
+# 19:28. Storage is the receiver, never a sender (logs-forward.sh's
+# host guard is the twin of this block); its journal is already local
+# to the loghost, so the fossil pushed a redundant copy at desktop at
+# best. Zero archive loss. This block makes the receiver-side refusal
+# as assertive as the sender-side one. ---
+UPCONF=/etc/systemd/journal-upload.conf
+if [[ "$MODE" == "apply" ]]; then
+    systemctl disable --now systemd-journal-upload.service 2>/dev/null || true
+    [[ -f "$UPCONF" ]] && mv "$UPCONF" "${UPCONF}.retired-desktop-era"
+fi
+do_ "storage is not a journal sender (uploader disabled, desktop-era fossil retired)" \
+    bash -c '! systemctl is-enabled --quiet systemd-journal-upload.service 2>/dev/null && ! test -e "$0"' "$UPCONF"
 # --- output dir: SplitMode=host lands per-peer files here as
 # remote-<peer>.journal. NB: the peer is the CONNECTION endpoint, so the
 # ils guest's uploads (NAT'd through the container host) share the
