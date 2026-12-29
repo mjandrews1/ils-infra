@@ -35,6 +35,11 @@
 #   meshgraph_fleet_caddy_cert_days        days until the localhost:443
 #                                          cert expires (LE renews ~30d
 #                                          out, so <21 = renewal failing)
+#   meshgraph_fleet_digest_age             seconds since the newest
+#                                          fleet digest landed (storage
+#                                          only; -1 = none yet). The Dec
+#                                          17-19 silent-death class,
+#                                          closed at the reader level
 # Failure contract: tool missing or source unreadable -> the series line
 # is OMITTED, never a lying zero (0 is a real measurement and must mean
 # zero); probe_ts ALWAYS lands. Atomic .tmp + mv. 5-min systemd timer
@@ -144,6 +149,28 @@ tmp="$OUT.tmp"
             printf 'meshgraph_fleet_caddy_cert_days %s\n' "$days"
         fi
     fi
+
+    # --- digest freshness (storage only; self-tailored like the caddy
+    # series). THE DEC 17-19 CLASS, CLOSED AT THE READER LEVEL: a dead
+    # digest scheduler once stayed silent for 3 days; now the digest's
+    # own age is a gauge on the 5-min probe cycle, and a dead timer
+    # goes visibly stale here within one probe (the fleet alert layer
+    # can threshold on meshgraph_fleet_digest_age). Age = seconds
+    # since the newest digest file's mtime; -1 = the directory exists
+    # but no digest ever landed (first-run state, not a silent zero -
+    # the failure contract: absent series means no loghost, -1 means
+    # the reader never read). ---
+    if [[ -d /var/log/ils-fleet ]]; then
+        newest=$(find /var/log/ils-fleet -maxdepth 1 -name 'digest-????-??-??.txt' -printf '%T@\n' 2>/dev/null | sort -rn | head -1 | cut -d. -f1)
+        if [[ -n "${newest:-}" ]]; then
+            age=$(( $(date +%s) - newest ))
+        else
+            age=-1
+        fi
+        printf '# HELP meshgraph_fleet_digest_age Seconds since the newest fleet digest landed (storage loghost). -1 = no digest file yet. A dead digest timer goes stale here within one probe cycle (the Dec 17-19 silent-death class).\n'
+        printf '# TYPE meshgraph_fleet_digest_age gauge\n'
+        printf 'meshgraph_fleet_digest_age %s\n' "$age"
+    fi
 } > "$tmp"
 mv "$tmp" "$OUT"
 FLEET_EOF
@@ -180,4 +207,5 @@ do_ "fleet timer active" systemctl is-active ils-fleet.timer
 do_ "fleet metrics file present" test -s "$OUT"
 do_ "fleet freshness stamp present" bash -c 'grep -q "^meshgraph_fleet_probe_ts " "$0"' "$OUT"
 do_ "emitter carries the series contract" bash -c 'grep -q "meshgraph_fleet_sshd_ext_failpw_24h" "$0"' "$EMITTER"
+do_ "digest freshness series emitted on the loghost" bash -c '[[ "$(hostname -s)" != "storage" ]] || grep -q "^meshgraph_fleet_digest_age " "$0"' "$OUT"
 finish

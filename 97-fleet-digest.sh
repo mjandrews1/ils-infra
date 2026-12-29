@@ -10,8 +10,14 @@
 # TSDB (the Nov 30 lesson: forensics is what the loghost exists for).
 #
 # WHAT IT STAGES: /usr/local/sbin/ils-fleet-digest.sh (the emitter) +
-# /etc/cron.d/ils-fleet-digest (daily 05:00 UTC; the loghost freshness
-# cron precedent - cron.d files must be 644, cron ignores 600/640).
+# the ils-fleet-digest systemd timer (daily 05:00 UTC, Persistent=true;
+# the 96-fleetwatch timer precedent). THE PHASE C CONVERSION (Dec 29
+# 2026): the schedule moved OFF cron onto the reference timer class -
+# supervised (Restart=on-failure on the service), journal-carried
+# (systemctl evidence, not cron session lines), and Persistent (a
+# missed run while the host is down fires at next boot - cron never
+# offered that). The cron.d line is REMOVED at apply; R1 for this
+# phase says no ils-* cron.d entries anywhere.
 # 05:00 UTC is deliberately AFTER the 03:30 Sunday restore drill and
 # BEFORE the day's use: the digest always contains a full drill run.
 #
@@ -38,14 +44,15 @@ source "$(dirname "$0")/common.sh"; require_root
 [[ "$(hostname -s)" == "storage" ]] || { log "97-fleet-digest.sh is for the storage loghost only (this host: $(hostname -s)); refusing"; exit 3; }
 DIGEST_DIR=/var/log/ils-fleet
 EMITTER=/usr/local/sbin/ils-fleet-digest.sh
-CRON="0 5 * * * root $EMITTER >> /var/log/ils-fleet/digest-cron.log 2>&1"
 if [[ "$MODE" == "apply" ]]; then
     mkdir -p "$DIGEST_DIR"
     chmod 700 "$DIGEST_DIR"
     cat > "$EMITTER" << 'DIGEST_EOF'
 #!/usr/bin/env bash
 # ils-fleet-digest.sh - daily fleet digest emitter (staged by
-# 97-fleet-digest.sh, run by /etc/cron.d/ils-fleet-digest at 05:00 UTC).
+# 97-fleet-digest.sh, run by the ils-fleet-digest.timer at 05:00 UTC,
+# Persistent - the Phase C conversion moved the schedule off cron onto
+# the supervised, journal-carried timer class).
 # Runs on the storage loghost ONLY: reads the central journal - the
 # remote per-peer journals (SplitMode=host; per-host separation is by
 # _HOSTNAME at query time, the loghost freshness emitter's proven
@@ -210,29 +217,65 @@ fi
 find "$DIGEST_DIR" -maxdepth 1 -name 'digest-????-??-??.txt' -mtime +95 -delete
 DIGEST_EOF
     chmod 755 "$EMITTER"
-    printf '%s\n' "$CRON" > /etc/cron.d/ils-fleet-digest
-    chmod 644 /etc/cron.d/ils-fleet-digest
+    # --- THE PHASE C CONVERSION: the timer class replaces the cron line
+    # (the 96-fleetwatch timer precedent). Service: oneshot with
+    # Restart=on-failure (a crashed emitter run revives within 10s -
+    # cron never offered that). Timer: daily 05:00 UTC, Persistent=true
+    # (a missed run while the host is down fires at next boot). ---
+    cat > /etc/systemd/system/ils-fleet-digest.service << 'EOF'
+[Unit]
+Description=ILS fleet digest emitter (one-shot, started by ils-fleet-digest.timer; the 97 design)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ils-fleet-digest.sh
+Restart=on-failure
+RestartSec=10
+EOF
+    cat > /etc/systemd/system/ils-fleet-digest.timer << 'EOF'
+[Unit]
+Description=ILS fleet digest timer (daily 05:00 UTC; Persistent - a missed run while down fires at next boot)
+
+[Timer]
+OnCalendar=*-*-* 05:00:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+    systemctl daemon-reload
+    systemctl enable --now ils-fleet-digest.timer
+    systemctl restart ils-fleet-digest.timer
+    # THE CONVERSION'S R1 LINE: the cron.d entry dies here. The timer
+    # owns the schedule now; leaving the cron line would double-fire.
+    rm -f /etc/cron.d/ils-fleet-digest
     # --- systemd supervision for the cron daemon (found live Dec 17-19
     # 2026: cron.service ships WITHOUT Restart=, so a crashed daemon
     # stays dead SILENTLY - the digests went missing for 3 days and the
-    # fix was a manual service restart. The drop-in gives cron the same
-    # supervision a systemd timer gets for free; Restart=on-failure
-    # never loops a deliberately stopped service) ---
+    # fix was a manual service restart. The drop-in stays: cron still
+    # hosts the OTHER ils lines until their own Phase C conversions;
+    # Restart=on-failure never loops a deliberately stopped service) ---
     mkdir -p /etc/systemd/system/cron.service.d
     printf '%s\n' '[Service]' 'Restart=on-failure' 'RestartSec=10' \
         > /etc/systemd/system/cron.service.d/00-ils-restart.conf
     systemctl daemon-reload
-    # Immediate evidence (the 60-backup pattern): the REAL digest runs
-    # NOW instead of waiting for the 05:00 cron, so the first file
-    # lands and a broken emitter aborts the apply loudly.
-    "$EMITTER"
+    # Immediate evidence (the 60-backup pattern), NOW VIA THE SERVICE so
+    # the proof is journal-carried: the REAL digest runs NOW through
+    # systemd, so the first file lands, a broken emitter aborts the
+    # apply loudly, and `journalctl -u ils-fleet-digest` holds the run.
+    systemctl start ils-fleet-digest.service
 fi
 do_ "digest emitter staged" test -x "$EMITTER"
-do_ "digest cron present (daily 05:00 UTC)" grep -qF "$CRON" /etc/cron.d/ils-fleet-digest
-do_ "cron daemon active (the Dec 17-19 silent-death class)" systemctl is-active cron
+do_ "digest timer enabled (daily 05:00 UTC, Persistent)" systemctl is-enabled ils-fleet-digest.timer
+do_ "digest timer active" systemctl is-active ils-fleet-digest.timer
+do_ "THE CONVERSION: the cron.d line is GONE (Phase C R1)" test ! -e /etc/cron.d/ils-fleet-digest
+do_ "digest service staged with crash supervision" grep -q "Restart=on-failure" /etc/systemd/system/ils-fleet-digest.service
+do_ "the immediate run is journal-carried" journalctl -u ils-fleet-digest.service --since "-10 min" --no-pager | grep -q .
+do_ "cron daemon active (still hosts the unconverted ils lines)" systemctl is-active cron
 do_ "cron restart drop-in staged (systemd supervision)" \
     grep -q "Restart=on-failure" /etc/systemd/system/cron.service.d/00-ils-restart.conf
 do_ "digest directory present, mode 700" bash -c 'test -d "$0" && [ "$(stat -c %a "$0")" = 700 ]' "$DIGEST_DIR"
 do_ "a digest file exists (today or yesterday)" bash -c 'test -s "$0/digest-$(date -u +%F).txt" || test -s "$0/digest-$(date -u -d yesterday +%F).txt"' "$DIGEST_DIR"
 do_ "the newest digest carries CENSUS lines" bash -c 'f="$0/digest-$(date -u +%F).txt"; [ -s "$f" ] || f="$0/digest-$(date -u -d yesterday +%F).txt"; grep -q "^CENSUS " "$f"' "$DIGEST_DIR"
+do_ "the newest digest carries the NEEDLES section" bash -c 'f="$0/digest-$(date -u +%F).txt"; [ -s "$f" ] || f="$0/digest-$(date -u -d yesterday +%F).txt"; grep -q "^NEEDLES " "$f"' "$DIGEST_DIR"
 finish
