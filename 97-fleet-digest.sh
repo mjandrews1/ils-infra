@@ -123,6 +123,24 @@ host_section() {
     printf 'sources: %s (remote peers) + local journal; shapes: the Dec 9 audit (96-fleetwatch siblings)\n' "$REMOTE_DIR"
     for h in container bouncer dailydriver ils; do host_section "$h" remote; done
     host_section storage local
+    # --- needles (item 24, Dec 29 2026): the crash-flag + canary
+    # verdicts, scraped from the guest exporter through the same proxy
+    # path Prometheus uses (container host tailnet IP 9101 -> guest
+    # 9100; the stable tailnet address the Caddyfile already names).
+    # Digest rule (the census): any crash TRUE or canary age past 2x
+    # the probe cadence prints a RED line; a missing exporter prints
+    # NEEDLES state=absent, never zeros (the 96 contract).
+    printf '\n=== needles (guest; crash flags + canary) ===\n'
+    nm="$(curl -fs --max-time 10 http://100.112.230.37:9101/metrics 2>/dev/null | grep -E '^meshgraph_(jnl_crash|canary_age)' || true)"
+    if [ -z "$nm" ]; then
+        printf 'NEEDLES host=ils state=absent (exporter or needles payload down)\n'
+    else
+        printf '%s\n' "$nm"
+        printf '%s\n' "$nm" | awk '
+            $1 ~ /^meshgraph_jnl_crash\{/ && $NF == 1 { printf "RED needle jnl_crash %s\n", $1; r++ }
+            $1 ~ /^meshgraph_canary_age\{/ && ($NF+0 > 120 || $NF+0 < 0) { printf "RED needle canary_age %s age=%s\n", $1, $NF; r++ }
+            END { printf "NEEDLES host=ils state=ok red=%d\n", r+0 }'
+    fi
     printf '\n=== end of digest ===\n'
 } >> "$tmp"
 mv "$tmp" "$out"

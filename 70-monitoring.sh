@@ -120,6 +120,22 @@ printf '# HELP meshgraph_sync_probe_ts Unix seconds of the last probe wrapper ru
 printf '# TYPE meshgraph_sync_probe_ts gauge\n' >> "$OUT.tmp"
 printf 'meshgraph_sync_probe_ts %s\n' "$(date +%s)" >> "$OUT.tmp"
 mv "$OUT.tmp" "$OUT"
+# --- the needles (item 24, Dec 29 2026): N1 crash-flag sweep + N2
+# canary write, the Python side-payload riding the SAME minute cycle
+# (census R5: the needles ride the probe path, no new schedulers;
+# the pForth ABI untouched - this is the census's "Python side-
+# payload" placement). The payload owns ils_needles.prom atomically
+# and leaves its own honest fallback block on any failure - never
+# partial, never silent. PRE-ARM GATE: the N2 canary (^erm) must be
+# verified against the sync daemon's projection family list before
+# the first armed run (census constraint); N1 is read-only and safe
+# to arm immediately.
+NEEDLES_PY=/opt/meshgraph-ils/.venv/bin/python
+NEEDLES=/opt/meshgraph-ils/ils/tools/needles.py
+if [ -x "$NEEDLES_PY" ] && [ -f "$NEEDLES" ]; then
+    ydb_dist="$d" ydb_gbldir=/var/lib/yottadb/ols/ils.gld \
+        "$NEEDLES_PY" "$NEEDLES" || true
+fi
 EOF
     lxc file push /tmp/ils-watch.sh "$ILS_CT/usr/local/sbin/ils-watch.sh"
     lxc exec "$ILS_CT" -- chmod +x /usr/local/sbin/ils-watch.sh
@@ -133,6 +149,8 @@ do_ "probe cron present" lxc exec "$ILS_CT" -- grep -q "ils-watch.sh" /etc/cron.
 do_ "probe wrapper present" lxc exec "$ILS_CT" -- test -x /usr/local/sbin/ils-watch.sh
 do_ "watch.4th probe file present" lxc exec "$ILS_CT" -- test -f /opt/meshgraph-ils/ils/probes/watch.4th
 do_ "probe metrics file present" lxc exec "$ILS_CT" -- test -s "$TEXTFILE_DIR/ils_watch.prom"
+do_ "needles payload present (app repo, item 24)" lxc exec "$ILS_CT" -- test -f /opt/meshgraph-ils/ils/tools/needles.py
+do_ "needles metrics file present" lxc exec "$ILS_CT" -- test -s "$TEXTFILE_DIR/ils_needles.prom"
 # --- perf bench (weekly band comparison; run_bench.py lives in the app
 # repo at ils/perf/, meshgraph-ils) ---
 # The Nov 27 cron line invoked the repo script DIRECTLY - two
@@ -207,6 +225,7 @@ do_ "watch family exposed through the proxy" bash -c 'curl -fs --max-time 10 "ht
 do_ "backup family exposed through the proxy" bash -c 'curl -fs --max-time 10 "http://$0:9101/metrics" | grep -q "^meshgraph_mupip_backup_ts "' "$TIP"
 do_ "drill family exposed through the proxy" bash -c 'curl -fs --max-time 10 "http://$0:9101/metrics" | grep -q "^meshgraph_restore_drill_exit "' "$TIP"
 do_ "perf family exposed through the proxy" bash -c 'curl -fs --max-time 10 "http://$0:9101/metrics" | grep -q "^meshgraph_perf_run_success "' "$TIP"
+do_ "needles family exposed through the proxy" bash -c 'curl -fs --max-time 10 "http://$0:9101/metrics" | grep -q "^meshgraph_needles_success "' "$TIP"
 # Sync daemon unit is an APP-layer artifact (meshgraph-ils repo, Phase 1);
 # deployed and active since the sync-daemon slice. Kept as a sweep check
 # so the fleet sweep still SAYS when it is missing rather than never
