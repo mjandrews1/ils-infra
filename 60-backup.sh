@@ -267,31 +267,64 @@ echo "drill OK $(date -Is) snap=$snap live=$live restored=$restored" >> /var/log
 DRILL_EOF
     lxc file push /tmp/ils-restore-drill.sh "$ILS_CT/usr/local/sbin/ils-restore-drill.sh"
     lxc exec "$ILS_CT" -- chmod +x /usr/local/sbin/ils-restore-drill.sh
+    # --- PHASE C CONVERSION (Dec 30 2026, the 97 precedent): the
+    # backup AND the weekly restore drill move off cron onto the
+    # supervised timer class - journal-carried (journalctl -u
+    # ils-backup / ils-restore-drill), Persistent (missed runs fire at
+    # next boot), Restart=on-failure on both services. No immediate
+    # service start here: both are minutes-class jobs that ran via
+    # cron last night; the timer's armed state is the evidence. ---
     if schema_annex_ready; then
-        echo "$CRON_LINE" > /tmp/ils-backup.cron
-        lxc file push /tmp/ils-backup.cron "$ILS_CT/etc/cron.d/ils-backup"
-    else
-        lxc exec "$ILS_CT" -- rm -f /etc/cron.d/ils-backup
+        printf '%s\n' '[Unit]' \
+'Description=ILS nightly engine backup (one-shot, started by ils-backup.timer)' \
+'' '[Service]' 'Type=oneshot' \
+'ExecStart=/usr/local/sbin/ils-backup.sh' \
+'Restart=on-failure' 'RestartSec=10' \
+            | lxc exec "$ILS_CT" -- tee /etc/systemd/system/ils-backup.service >/dev/null
+        printf '%s\n' '[Unit]' \
+'Description=ILS nightly backup timer (daily 02:30 UTC; Persistent)' \
+'' '[Timer]' 'OnCalendar=*-*-* 02:30:00 UTC' 'Persistent=true' \
+'' '[Install]' 'WantedBy=timers.target' \
+            | lxc exec "$ILS_CT" -- tee /etc/systemd/system/ils-backup.timer >/dev/null
+        printf '%s\n' '[Unit]' \
+'Description=ILS weekly restore drill (one-shot, started by ils-restore-drill.timer)' \
+'' '[Service]' 'Type=oneshot' \
+'ExecStart=/usr/local/sbin/ils-restore-drill.sh' \
+'Restart=on-failure' 'RestartSec=10' \
+            | lxc exec "$ILS_CT" -- tee /etc/systemd/system/ils-restore-drill.service >/dev/null
+        printf '%s\n' '[Unit]' \
+'Description=ILS weekly restore-drill timer (Sun 03:30 UTC; Persistent)' \
+'' '[Timer]' 'OnCalendar=Sun *-*-* 03:30:00 UTC' 'Persistent=true' \
+'' '[Install]' 'WantedBy=timers.target' \
+            | lxc exec "$ILS_CT" -- tee /etc/systemd/system/ils-restore-drill.timer >/dev/null
+        lxc exec "$ILS_CT" -- systemctl daemon-reload
+        lxc exec "$ILS_CT" -- systemctl enable --now ils-backup.timer
+        lxc exec "$ILS_CT" -- systemctl enable --now ils-restore-drill.timer
     fi
-    if schema_annex_ready; then
-        lxc exec "$ILS_CT" -- bash -c "echo '$DRILL_LINE' >> /etc/cron.d/ils-backup"
-    fi
+    # THE CONVERSION'S R1 LINE: the cron.d file dies here (both lines,
+    # backup AND drill, lived in it).
+    lxc exec "$ILS_CT" -- rm -f /etc/cron.d/ils-backup
 fi
 do_ "restic installed" lxc exec "$ILS_CT" -- restic version
 do_ "jq installed (drill JSON parse)" lxc exec "$ILS_CT" -- jq --version
 if schema_annex_ready; then
-    do_ "backup cron present" lxc exec "$ILS_CT" -- grep -qF "$CRON_LINE" /etc/cron.d/ils-backup
+    do_ "backup timer enabled (daily 02:30 UTC, Persistent)" lxc exec "$ILS_CT" -- systemctl is-enabled ils-backup.timer
+    do_ "backup timer active" lxc exec "$ILS_CT" -- systemctl is-active ils-backup.timer
+    do_ "backup service carries crash supervision" lxc exec "$ILS_CT" -- grep -q "Restart=on-failure" /etc/systemd/system/ils-backup.service
 else
-    drift "backup cron gated until Phase 1 schema annex (/var/lib/yottadb/ols/entity.dat absent)"
+    drift "backup timers gated until Phase 1 schema annex (/var/lib/yottadb/ols/entity.dat absent)"
 fi
+do_ "THE CONVERSION: the backup cron.d is GONE (Phase C R1)" lxc exec "$ILS_CT" -- test ! -e /etc/cron.d/ils-backup
 # Scheduled restore drill (weekly Sunday 03:30 UTC, to /var/tmp inside the
 # guest, verify + discard). Existence guard INSIDE the guest: the disarm
 # above may have just removed the cron file, and lxc exec relays the
 # guest's stderr to the terminal (found live Nov 29 2026).
 if schema_annex_ready; then
-    do_ "restore-drill cron present" lxc exec "$ILS_CT" -- grep -qF "$DRILL_LINE" /etc/cron.d/ils-backup
+    do_ "restore-drill timer enabled (Sun 03:30 UTC, Persistent)" lxc exec "$ILS_CT" -- systemctl is-enabled ils-restore-drill.timer
+    do_ "restore-drill timer active" lxc exec "$ILS_CT" -- systemctl is-active ils-restore-drill.timer
+    do_ "drill service carries crash supervision" lxc exec "$ILS_CT" -- grep -q "Restart=on-failure" /etc/systemd/system/ils-restore-drill.service
 else
-    drift "restore-drill cron gated until Phase 1 schema annex (/var/lib/yottadb/ols/entity.dat absent)"
+    drift "restore-drill timers gated until Phase 1 schema annex (/var/lib/yottadb/ols/entity.dat absent)"
 fi
 # The staged backup script must carry the stale journal sweep (the
 # find/mjl_* needle catches it; a guest-side edit that removed it is

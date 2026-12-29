@@ -150,9 +150,39 @@ echo "ils-refresh: OK $SRC $(date -Is)"
 REFRESH_EOF
     lxc file push /tmp/ils-refresh.sh "$ILS_CT/usr/local/sbin/ils-refresh.sh"
     lxc exec "$ILS_CT" -- chmod +x /usr/local/sbin/ils-refresh.sh
-    printf '%s\n%s\n%s\n%s\n%s\n' "$PUBMED_CRON" "$SUPP_CRON" \
-        "$CTIS_CRON" "$COVERAGE_CRON" "$MARC_CRON" \
-        | lxc exec "$ILS_CT" -- tee /etc/cron.d/ils-refresh >/dev/null
+    # --- PHASE C CONVERSION (Dec 30 2026, the 97 precedent): the five
+    # legs move OFF cron onto the supervised timer class - each leg its
+    # own service (oneshot, Restart=on-failure) + timer (Persistent=true;
+    # a missed run while the host is down fires at next boot, which cron
+    # never offered). Logs ride the JOURNAL now (journalctl -u
+    # ils-refresh-<leg>), not refresh.log - the census habit follows.
+    # Schedules are FAITHFUL to the cron stagger; the family-schedule
+    # design (coci/icite cadences) remains its own open thread. ---
+    while IFS='|' read -r leg cal args; do
+        [ -z "$leg" ] && continue
+        printf '%s\n' '[Unit]' \
+"Description=ILS refresh leg: $leg (one-shot, started by ils-refresh-$leg.timer)" \
+'' '[Service]' 'Type=oneshot' \
+"ExecStart=/usr/local/sbin/ils-refresh.sh $args" \
+'Restart=on-failure' 'RestartSec=10' \
+            | lxc exec "$ILS_CT" -- tee "/etc/systemd/system/ils-refresh-$leg.service" >/dev/null
+        printf '%s\n' '[Unit]' \
+"Description=ILS refresh timer: $leg ($cal; Persistent - missed runs fire at next boot)" \
+'' '[Timer]' "OnCalendar=$cal" 'Persistent=true' \
+'' '[Install]' 'WantedBy=timers.target' \
+            | lxc exec "$ILS_CT" -- tee "/etc/systemd/system/ils-refresh-$leg.timer" >/dev/null
+        lxc exec "$ILS_CT" -- systemctl daemon-reload
+        lxc exec "$ILS_CT" -- systemctl enable --now "ils-refresh-$leg.timer"
+    done << 'LEGS'
+pubmed|Tue *-*-* 03:10:00 UTC|pubmed
+supplement|Tue *-*-* 03:20:00 UTC|pubmed-supplement --term "myasthenia gravis AND pubmednotmedline[sb]"
+ctis|Tue *-*-* 03:40:00 UTC|ctis
+coverage|Tue *-*-* 04:30:00 UTC|coverage
+marc|*-*-02 03:40:00 UTC|marc
+LEGS
+    # THE CONVERSION'S R1 LINE: the cron.d file dies here - the five
+    # timers own the schedule now; leaving it would double-fire.
+    lxc exec "$ILS_CT" -- rm -f /etc/cron.d/ils-refresh
     # Immediate evidence (the 60-backup pattern): apply runs the REAL
     # refresh once per source NOW instead of at the next cron slot, so
     # the first metrics land, churn gates prove idempotence, and a
@@ -167,11 +197,12 @@ REFRESH_EOF
     lxc exec "$ILS_CT" -- /usr/local/sbin/ils-refresh.sh coverage
 fi
 do_ "refresh wrapper present" lxc exec "$ILS_CT" -- test -x /usr/local/sbin/ils-refresh.sh
-do_ "pubmed cron present (weekly Tue 03:10 UTC)" lxc exec "$ILS_CT" -- grep -qF "$PUBMED_CRON" /etc/cron.d/ils-refresh
-do_ "pubmed supplement cron present (weekly Tue 03:20 UTC)" lxc exec "$ILS_CT" -- grep -qF "$SUPP_CRON" /etc/cron.d/ils-refresh
-do_ "ctis cron present (weekly Tue 03:40 UTC)" lxc exec "$ILS_CT" -- grep -qF "$CTIS_CRON" /etc/cron.d/ils-refresh
-do_ "coverage cron present (weekly Tue 04:30 UTC)" lxc exec "$ILS_CT" -- grep -qF "$COVERAGE_CRON" /etc/cron.d/ils-refresh
-do_ "marc cron present (monthly 2nd 03:40 UTC)" lxc exec "$ILS_CT" -- grep -qF "$MARC_CRON" /etc/cron.d/ils-refresh
+for s in pubmed supplement ctis coverage marc; do
+    do_ "$s refresh timer enabled (Persistent)" lxc exec "$ILS_CT" -- systemctl is-enabled "ils-refresh-$s.timer"
+    do_ "$s refresh timer active" lxc exec "$ILS_CT" -- systemctl is-active "ils-refresh-$s.timer"
+    do_ "$s refresh service carries crash supervision" lxc exec "$ILS_CT" -- grep -q "Restart=on-failure" "/etc/systemd/system/ils-refresh-$s.service"
+done
+do_ "THE CONVERSION: the refresh cron.d is GONE (Phase C R1)" lxc exec "$ILS_CT" -- test ! -e /etc/cron.d/ils-refresh
 do_ "pubmed loader present (app repo)" lxc exec "$ILS_CT" -- test -f /opt/meshgraph-ils/ils/load/pubmed_loader.py
 do_ "ctis loader present (app repo, refresh mode)" lxc exec "$ILS_CT" -- test -f /opt/meshgraph-ils/ils/load/ctis_baseline.py
 do_ "coverage ledger present (app repo)" lxc exec "$ILS_CT" -- test -f /opt/meshgraph-ils/ils/tools/coverage_ledger.py

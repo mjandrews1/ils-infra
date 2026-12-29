@@ -139,8 +139,23 @@ fi
 do_ "freshness emitter staged" test -x "$EMITTER"
 # --- emitter cron: every 10 min (chmod 644: cron.d ignores 600/640 files) ---
 if [[ "$MODE" == "apply" ]]; then
-    printf '%s\n' "*/10 * * * * root $EMITTER" > /etc/cron.d/ils-loghost-freshness
-    chmod 644 /etc/cron.d/ils-loghost-freshness
+    # --- PHASE C CONVERSION (Dec 30 2026, the 97 precedent): the
+    # freshness emitter moves off cron onto the supervised timer
+    # class (journal-carried, Persistent, Restart=on-failure). ---
+    printf '%s\n' '[Unit]' \
+'Description=ILS loghost freshness emitter (one-shot, started by ils-loghost-freshness.timer)' \
+'' '[Service]' 'Type=oneshot' \
+"ExecStart=$EMITTER" \
+'Restart=on-failure' 'RestartSec=10' > /etc/systemd/system/ils-loghost-freshness.service
+    printf '%s\n' '[Unit]' \
+'Description=ILS loghost freshness timer (every 10 min; Persistent)' \
+'' '[Timer]' 'OnCalendar=*:0/10' 'Persistent=true' \
+'' '[Install]' 'WantedBy=timers.target' > /etc/systemd/system/ils-loghost-freshness.timer
+    systemctl daemon-reload
+    systemctl enable --now ils-loghost-freshness.timer
+    rm -f /etc/cron.d/ils-loghost-freshness
 fi
-do_ "freshness cron present" grep -q "ils-loghost-freshness" /etc/cron.d/ils-loghost-freshness
+do_ "freshness timer enabled (*/10, Persistent)" systemctl is-enabled ils-loghost-freshness.timer
+do_ "freshness timer active" systemctl is-active ils-loghost-freshness.timer
+do_ "THE CONVERSION: the freshness cron.d is GONE (Phase C R1)" test ! -e /etc/cron.d/ils-loghost-freshness
 finish

@@ -639,8 +639,23 @@ for d in $DOMAINS; do
 done
 DDNS_EOF
     chmod +x /usr/local/sbin/ils-ddns.sh
-    printf '%s\n' "$DDNS_CRON" > /etc/cron.d/ils-ddns
-    chmod 644 /etc/cron.d/ils-ddns
+    # --- PHASE C CONVERSION (Dec 30 2026, the 97 precedent): the DDNS
+    # refresh moves off cron onto the supervised timer class - journal-
+    # carried, Persistent, Restart=on-failure (the 96 fleet-timer
+    # cadence shape for the */5 cron). ---
+    printf '%s\n' '[Unit]' \
+'Description=ILS DDNS refresh (one-shot, started by ils-ddns.timer)' \
+'' '[Service]' 'Type=oneshot' \
+'ExecStart=/usr/local/sbin/ils-ddns.sh' \
+'Restart=on-failure' 'RestartSec=10' > /etc/systemd/system/ils-ddns.service
+    printf '%s\n' '[Unit]' \
+'Description=ILS DDNS timer (every 5 min; Persistent)' \
+'' '[Timer]' 'OnCalendar=*:0/5' 'Persistent=true' \
+'' '[Install]' 'WantedBy=timers.target' > /etc/systemd/system/ils-ddns.timer
+    systemctl daemon-reload
+    systemctl enable --now ils-ddns.timer
+    # THE CONVERSION'S R1 LINE: the cron.d dies here.
+    rm -f /etc/cron.d/ils-ddns
     # ufw arming, fleet policy: every allow lands BEFORE enable (ufw is
     # idempotent; the interface rule is the proven-live 40-security.sh
     # form); --force skips the disrupt-ssh prompt, established sessions
@@ -1088,7 +1103,10 @@ do_ "DDNS updater present + executable" test -x /usr/local/sbin/ils-ddns.sh
 # check alone proved nothing about execution - the invisibility lesson in
 # miniature).
 do_ "cron daemon active" systemctl is-active cron
-do_ "DDNS cron present (*/5, log redirect)" grep -qF "$DDNS_CRON" /etc/cron.d/ils-ddns
+do_ "DDNS timer enabled (*/5, Persistent)" systemctl is-enabled ils-ddns.timer
+do_ "DDNS timer active" systemctl is-active ils-ddns.timer
+do_ "DDNS service carries crash supervision" grep -q "Restart=on-failure" /etc/systemd/system/ils-ddns.service
+do_ "THE CONVERSION: the DDNS cron.d is GONE (Phase C R1)" test ! -e /etc/cron.d/ils-ddns
 do_ "ddns log fresh (cron alive)" ddns_fresh_ok
 # ufw flush transient (live Dec 16 + Dec 20 2026, measured not
 # assumed): the arming block's `ufw --force enable` flushes and

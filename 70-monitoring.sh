@@ -139,13 +139,36 @@ fi
 EOF
     lxc file push /tmp/ils-watch.sh "$ILS_CT/usr/local/sbin/ils-watch.sh"
     lxc exec "$ILS_CT" -- chmod +x /usr/local/sbin/ils-watch.sh
-    printf '%s\n' "*/1 * * * * root /usr/local/sbin/ils-watch.sh" \
-        | lxc exec "$ILS_CT" -- tee /etc/cron.d/ils-probes >/dev/null
+    # --- PHASE C CONVERSION (Dec 30 2026, the 97 precedent): the
+    # minute probe wrapper moves OFF cron onto the supervised timer
+    # class. OnCalendar=minutely fires at second 0 of every minute
+    # (the cron */1 shape); Persistent=true; the needles payload and
+    # the watch.4th probes ride along unchanged - only the scheduler
+    # class changed. Probe evidence is the prom file's ts, as ever. ---
+    printf '%s\n' '[Unit]' \
+'Description=ILS minute watch.4th probe wrapper (one-shot, started by ils-watch.timer)' \
+'' '[Service]' 'Type=oneshot' \
+'ExecStart=/usr/local/sbin/ils-watch.sh' \
+'Restart=on-failure' 'RestartSec=10' \
+        | lxc exec "$ILS_CT" -- tee /etc/systemd/system/ils-watch.service >/dev/null
+    printf '%s\n' '[Unit]' \
+'Description=ILS minute probe timer (OnCalendar=minutely; Persistent)' \
+'' '[Timer]' 'OnCalendar=minutely' 'Persistent=true' \
+'' '[Install]' 'WantedBy=timers.target' \
+        | lxc exec "$ILS_CT" -- tee /etc/systemd/system/ils-watch.timer >/dev/null
+    lxc exec "$ILS_CT" -- systemctl daemon-reload
+    lxc exec "$ILS_CT" -- systemctl enable --now ils-watch.timer
+    lxc exec "$ILS_CT" -- systemctl restart ils-watch.timer
+    # THE CONVERSION'S R1 LINE: the probe cron dies here.
+    lxc exec "$ILS_CT" -- rm -f /etc/cron.d/ils-probes
     # Immediate evidence: run the wrapper now instead of waiting for the
     # first cron tick, so every apply also validates watch.4th live.
     lxc exec "$ILS_CT" -- /usr/local/sbin/ils-watch.sh
 fi
-do_ "probe cron present" lxc exec "$ILS_CT" -- grep -q "ils-watch.sh" /etc/cron.d/ils-probes
+do_ "probe timer enabled (minutely, Persistent)" lxc exec "$ILS_CT" -- systemctl is-enabled ils-watch.timer
+do_ "probe timer active" lxc exec "$ILS_CT" -- systemctl is-active ils-watch.timer
+do_ "probe service carries crash supervision" lxc exec "$ILS_CT" -- grep -q "Restart=on-failure" /etc/systemd/system/ils-watch.service
+do_ "THE CONVERSION: the probe cron.d is GONE (Phase C R1)" lxc exec "$ILS_CT" -- test ! -e /etc/cron.d/ils-probes
 do_ "probe wrapper present" lxc exec "$ILS_CT" -- test -x /usr/local/sbin/ils-watch.sh
 do_ "watch.4th probe file present" lxc exec "$ILS_CT" -- test -f /opt/meshgraph-ils/ils/probes/watch.4th
 do_ "probe metrics file present" lxc exec "$ILS_CT" -- test -s "$TEXTFILE_DIR/ils_watch.prom"
@@ -200,13 +223,32 @@ exit 0
 EOF
     lxc file push /tmp/ils-perf.sh "$ILS_CT/usr/local/sbin/ils-perf.sh"
     lxc exec "$ILS_CT" -- chmod +x /usr/local/sbin/ils-perf.sh
-    printf '%s\n' "30 4 * * 0 root /usr/local/sbin/ils-perf.sh >> /var/log/ils/perf.log 2>&1" \
-        | lxc exec "$ILS_CT" -- tee /etc/cron.d/ils-perf >/dev/null
+    # --- PHASE C CONVERSION (the 97 precedent): the weekly bench moves
+    # off cron onto the timer class. Bench results now ride the JOURNAL
+    # (journalctl -u ils-perf), not perf.log redirects - the census
+    # habit follows the journal. ---
+    printf '%s\n' '[Unit]' \
+'Description=ILS weekly perf bench (one-shot, started by ils-perf.timer)' \
+'' '[Service]' 'Type=oneshot' \
+'ExecStart=/usr/local/sbin/ils-perf.sh' \
+'Restart=on-failure' 'RestartSec=10' \
+        | lxc exec "$ILS_CT" -- tee /etc/systemd/system/ils-perf.service >/dev/null
+    printf '%s\n' '[Unit]' \
+'Description=ILS weekly perf bench timer (Sun 04:30 UTC; Persistent)' \
+'' '[Timer]' 'OnCalendar=Sun *-*-* 04:30:00 UTC' 'Persistent=true' \
+'' '[Install]' 'WantedBy=timers.target' \
+        | lxc exec "$ILS_CT" -- tee /etc/systemd/system/ils-perf.timer >/dev/null
+    lxc exec "$ILS_CT" -- systemctl daemon-reload
+    lxc exec "$ILS_CT" -- systemctl enable --now ils-perf.timer
+    lxc exec "$ILS_CT" -- rm -f /etc/cron.d/ils-perf
     # Immediate evidence: run the wrapper now instead of waiting for
     # next Sunday 04:30 UTC (stdout = the human band table).
     lxc exec "$ILS_CT" -- /usr/local/sbin/ils-perf.sh
 fi
-do_ "perf cron present" lxc exec "$ILS_CT" -- grep -q "ils-perf.sh" /etc/cron.d/ils-perf
+do_ "perf timer enabled (Sun 04:30 UTC, Persistent)" lxc exec "$ILS_CT" -- systemctl is-enabled ils-perf.timer
+do_ "perf timer active" lxc exec "$ILS_CT" -- systemctl is-active ils-perf.timer
+do_ "perf service carries crash supervision" lxc exec "$ILS_CT" -- grep -q "Restart=on-failure" /etc/systemd/system/ils-perf.service
+do_ "THE CONVERSION: the perf cron.d is GONE (Phase C R1)" lxc exec "$ILS_CT" -- test ! -e /etc/cron.d/ils-perf
 do_ "perf wrapper present" lxc exec "$ILS_CT" -- test -x /usr/local/sbin/ils-perf.sh
 do_ "perf bench script present (app repo)" lxc exec "$ILS_CT" -- test -f /opt/meshgraph-ils/ils/perf/run_bench.py
 do_ "perf model file present (app repo)" lxc exec "$ILS_CT" -- test -f /opt/meshgraph-ils/ils/perf/perf_model.json
