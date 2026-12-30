@@ -158,8 +158,28 @@ REFRESH_EOF
     # ils-refresh-<leg>), not refresh.log - the census habit follows.
     # Schedules are FAITHFUL to the cron stagger; the family-schedule
     # design (coci/icite cadences) remains its own open thread. ---
-    while IFS='|' read -r leg cal args; do
-        [ -z "$leg" ] && continue
+    # CATCH #29 (found live Dec 30 2026): the FIRST version of this
+    # conversion used `while read ... done << LEGS` - and the loop
+    # body's lxc exec commands INHERITED THE HEREDOC as stdin: the
+    # first iteration's unsuffixed lxc exec consumed the remaining
+    # LEGS lines, iteration 2's read hit EOF, and only ONE leg
+    # (pubmed) ever staged while the script marched on silently (all
+    # five legs ran, four timers never existed - the R1 gate caught
+    # it). THE FIX IS STRUCTURAL: an explicit array (no loop stdin
+    # exists at all), and </dev/null on every non-piped lxc exec so
+    # nothing in the body can ever read the scheduler's own data.
+    CONV_LEGS=(
+        'pubmed|Tue *-*-* 03:10:00 UTC|pubmed'
+        'supplement|Tue *-*-* 03:20:00 UTC|pubmed-supplement --term "myasthenia gravis AND pubmednotmedline[sb]"'
+        'ctis|Tue *-*-* 03:40:00 UTC|ctis'
+        'coverage|Tue *-*-* 04:30:00 UTC|coverage'
+        'marc|*-*-02 03:40:00 UTC|marc'
+    )
+    for spec in "${CONV_LEGS[@]}"; do
+        leg=${spec%%|*}
+        rest=${spec#*|}
+        cal=${rest%%|*}
+        args=${rest#*|}
         printf '%s\n' '[Unit]' \
 "Description=ILS refresh leg: $leg (one-shot, started by ils-refresh-$leg.timer)" \
 '' '[Service]' 'Type=oneshot' \
@@ -171,15 +191,9 @@ REFRESH_EOF
 '' '[Timer]' "OnCalendar=$cal" 'Persistent=true' \
 '' '[Install]' 'WantedBy=timers.target' \
             | lxc exec "$ILS_CT" -- tee "/etc/systemd/system/ils-refresh-$leg.timer" >/dev/null
-        lxc exec "$ILS_CT" -- systemctl daemon-reload
-        lxc exec "$ILS_CT" -- systemctl enable --now "ils-refresh-$leg.timer"
-    done << 'LEGS'
-pubmed|Tue *-*-* 03:10:00 UTC|pubmed
-supplement|Tue *-*-* 03:20:00 UTC|pubmed-supplement --term "myasthenia gravis AND pubmednotmedline[sb]"
-ctis|Tue *-*-* 03:40:00 UTC|ctis
-coverage|Tue *-*-* 04:30:00 UTC|coverage
-marc|*-*-02 03:40:00 UTC|marc
-LEGS
+        lxc exec "$ILS_CT" -- systemctl daemon-reload </dev/null
+        lxc exec "$ILS_CT" -- systemctl enable --now "ils-refresh-$leg.timer" </dev/null
+    done
     # THE CONVERSION'S R1 LINE: the cron.d file dies here - the five
     # timers own the schedule now; leaving it would double-fire.
     lxc exec "$ILS_CT" -- rm -f /etc/cron.d/ils-refresh
